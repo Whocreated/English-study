@@ -9,7 +9,12 @@ from pypdf import PdfReader
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PDF_FILE = os.path.join(BASE_DIR, "大考中心詞彙表 Level 1-6.pdf")
 WRONG_WORDS_FILE = os.path.join(BASE_DIR, "wrong_words.txt")
+CUSTOM_WORDS_FILE = os.path.join(BASE_DIR, "custom_words.txt")
 REQUIRED_CORRECT_COUNT = 2  # 錯題本需累計答對幾次才移除
+
+LINE_THICK = "=" * 56
+LINE_THIN = "-" * 56
+
 
 def extract_text_from_pdf(pdf_path):
     """讀取 PDF 內所有文字並合併"""
@@ -20,6 +25,7 @@ def extract_text_from_pdf(pdf_path):
         if text:
             full_text.append(text)
     return "\n".join(full_text)
+
 
 def split_text_by_levels(raw_text):
     """依據標題「大考中心字彙表 LEVEL X」切分為 6 個 Level"""
@@ -35,33 +41,91 @@ def split_text_by_levels(raw_text):
 
     return level_texts
 
-def parse_selected_levels(level_texts, selected_levels):
-    """解析指定 Level 範圍，合併同義詞並保留 KK 音標與詞性"""
-    combined_text = " ".join([level_texts[lvl] for lvl in selected_levels if lvl in level_texts])
-    clean_text = re.sub(r'\s+', ' ', combined_text)
 
-    pattern = re.compile(
-        r'([a-zA-Z][a-zA-Z0-9\s/().\'-]{0,35}?)\s*'
+def get_cached_levels(cached_level_texts):
+    """確保 PDF 僅在首次需要時讀取並快取"""
+    if cached_level_texts is not None:
+        return cached_level_texts
+
+    target_pdf = PDF_FILE
+    if not os.path.exists(target_pdf):
+        pdfs = [f for f in os.listdir(BASE_DIR) if f.lower().endswith(".pdf")]
+        if pdfs:
+            target_pdf = os.path.join(BASE_DIR, pdfs[0])
+            print(f"\n自動偵測到 PDF 檔案：{pdfs[0]}")
+        else:
+            print(f"\n❌ 在 {BASE_DIR} 找不到任何 PDF 檔案，請確認檔案位置。")
+            return None
+
+    print("\n正在讀取與整理 PDF 單字庫（僅首次載入需稍候）...")
+    raw_text = extract_text_from_pdf(target_pdf)
+    return split_text_by_levels(raw_text)
+
+
+def clean_chinese_text(text):
+    """清理從 PDF 抽出的中文釋義排版（修正粘連空白、括號與標點）"""
+    text = re.sub(r'\s*\((\d+)\)\s*', r' (\1) ', text)
+    text = re.sub(r'\s*\b(n|v|vt|vi|adj|adv|prep|conj|pron|art|aux|int|a)\.\s*', r' \1. ', text, flags=re.IGNORECASE)
+    text = re.sub(r'\s+', ' ', text).strip()
+    return text
+
+
+def extract_entries_from_level_text(level_num, raw_level_text):
+    """將單一 Level 的原始 PDF 文字精準切分為乾淨的單字條目清單"""
+    clean_text = re.sub(r'\s+', ' ', raw_level_text).strip()
+
+    entry_pattern = re.compile(
+        r'(?:^|(?<=[\u4e00-\u9fff；;、,，\)）]))\s*'
+        r'([a-zA-Z][a-zA-Z0-9\s/().\'-]{0,38}?)\s*'
         r'(\[[^\]]+\](?:\s*/\s*\[[^\]]+\])*)\s*'
-        r'(.*?)(?=\s+[a-zA-Z][a-zA-Z0-9\s/().\'-]{0,35}?\s*\[[^\]]+\]|$)'
+        r'(.*?)(?=(?:[\u4e00-\u9fff；;、,，\)）])\s*[a-zA-Z][a-zA-Z0-9\s/().\'-]{0,38}?\s*\[[^\]]+\]|$)'
     )
 
+    entries = []
+    for match in entry_pattern.finditer(clean_text):
+        eng_raw = match.group(1).strip()
+        kk_raw = match.group(2).strip()
+        chi_raw = clean_chinese_text(match.group(3))
+
+        eng_tail = re.search(r'([a-zA-Z][a-zA-Z0-9\s/().\'-]*)$', eng_raw)
+        if not eng_tail:
+            continue
+        eng_raw = re.sub(r'\s+', ' ', eng_tail.group(1)).strip()
+
+        if re.fullmatch(r'(?:n|v|vt|vi|adj|adv|prep|conj|pron|art|aux|int|a)\.?', eng_raw, re.IGNORECASE):
+            continue
+
+        if not chi_raw or not re.search(r'[\u4e00-\u9fff]', chi_raw):
+            continue
+
+        kk_clean = re.sub(r'\s+', ' ', kk_raw).strip()
+
+        entries.append({
+            "level": level_num,
+            "display": eng_raw,
+            "kk": kk_clean,
+            "chi": chi_raw,
+            "eng_lower": eng_raw.lower()
+        })
+
+    return entries
+
+
+def build_quiz_data_from_entries(entries, include_pos=True):
+    """將單字條目清單轉換為測驗題庫（自動合併同義詞、處理詞性與保留完整詳情）"""
     grouped = defaultdict(list)
     word_details = {}
-    pos_pattern = re.compile(
-        r'\b(?:n|v|vt|vi|adj|adv|prep|conj|pron|art|aux|int|a)\b\.?',
+
+    pos_token_pattern = re.compile(
+        r'(\b(?:n|v|vt|vi|adj|adv|prep|conj|pron|art|aux|int|a)\b\.?)',
         re.IGNORECASE
     )
 
-    for match in pattern.finditer(clean_text):
-        eng_raw = match.group(1).strip()
-        kk_raw = match.group(2).strip()
-        chi_raw = match.group(3).strip()
-
-        eng_clean_match = re.search(r'([a-zA-Z][a-zA-Z0-9\s/().\'-]*)$', eng_raw)
-        if not eng_clean_match:
-            continue
-        eng_raw = eng_clean_match.group(1).strip()
+    for item in entries:
+        lvl = item.get("level", "自訂")
+        eng_raw = item["display"]
+        kk_raw = item.get("kk", "")
+        chi_raw = item["chi"]
 
         eng_variants = []
         for variant in eng_raw.split('/'):
@@ -70,12 +134,13 @@ def parse_selected_levels(level_texts, selected_levels):
             if v and re.match(r'^[a-zA-Z][a-zA-Z\s.\'-]*$', v):
                 eng_variants.append(v.lower())
 
-        if not eng_variants or not chi_raw:
+        if not eng_variants:
             continue
 
         for v in eng_variants:
             if v not in word_details:
                 word_details[v] = {
+                    "level": lvl,
                     "display": eng_raw,
                     "kk": kk_raw,
                     "chi": chi_raw
@@ -83,22 +148,47 @@ def parse_selected_levels(level_texts, selected_levels):
             elif chi_raw not in word_details[v]["chi"]:
                 word_details[v]["chi"] += f" | {chi_raw}"
 
-        chi_for_split = re.sub(r'\(\d+\)', ';', chi_raw)
-        chi_for_split = pos_pattern.sub(' ', chi_for_split)
-        meanings = re.split(r'[;；、,，]', chi_for_split)
+        chi_prepared = re.sub(r'\(\d+\)', ';', chi_raw)
+        tokens = pos_token_pattern.split(chi_prepared)
+        current_pos = ""
 
-        for m in meanings:
-            m_clean = m.strip()
-            m_clean = re.sub(r'^\([^\)]+\)\s*', '', m_clean).strip()
-            if len(m_clean) >= 1 and re.search(r'[\u4e00-\u9fff]', m_clean):
-                for v in eng_variants:
-                    if v not in grouped[m_clean]:
-                        grouped[m_clean].append(v)
+        for token in tokens:
+            token = token.strip()
+            if not token:
+                continue
+            if pos_token_pattern.fullmatch(token):
+                current_pos = token.lower()
+                if not current_pos.endswith('.'):
+                    current_pos += '.'
+            else:
+                meanings = re.split(r'[;；、,，]', token)
+                for m in meanings:
+                    m_clean = re.sub(r'^\([^\)]+\)\s*', '', m.strip()).strip()
+                    m_clean = m_clean.strip("()（）[]【】;；、,，. ")
+                    if len(m_clean) >= 1 and re.search(r'[\u4e00-\u9fff]', m_clean):
+                        if include_pos and current_pos:
+                            prompt_text = f"({current_pos}) {m_clean}"
+                        else:
+                            prompt_text = m_clean
+
+                        for v in eng_variants:
+                            if v not in grouped[prompt_text]:
+                                grouped[prompt_text].append(v)
 
     quiz_data = [(eng_list, chi) for chi, eng_list in grouped.items()]
     return quiz_data, word_details
 
-# ================= 錯題本讀寫管理模組（含累計答對次數追蹤） =================
+
+def parse_selected_levels(level_texts, selected_levels, include_pos=True):
+    """解析指定 Level 範圍"""
+    all_entries = []
+    for lvl in selected_levels:
+        if lvl in level_texts:
+            all_entries.extend(extract_entries_from_level_text(lvl, level_texts[lvl]))
+    return build_quiz_data_from_entries(all_entries, include_pos=include_pos)
+
+
+# ================= 錯題本讀寫管理模組 =================
 
 def load_wrong_book(filepath=WRONG_WORDS_FILE):
     """從 wrong_words.txt 讀取既有錯題"""
@@ -127,6 +217,7 @@ def load_wrong_book(filepath=WRONG_WORDS_FILE):
 
     return wrong_map, details_map
 
+
 def save_wrong_book(wrong_map, details_map, filepath=WRONG_WORDS_FILE):
     """將最新錯題本與累計答對進度寫回 wrong_words.txt"""
     with open(filepath, "w", encoding="utf-8") as f:
@@ -139,6 +230,7 @@ def save_wrong_book(wrong_map, details_map, filepath=WRONG_WORDS_FILE):
                 "details": {w: details_map[w] for w in eng_list if w in details_map}
             }
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
 
 def add_or_reset_wrong_book(new_wrong_items, word_details, filepath=WRONG_WORDS_FILE):
     """將本次答錯的題目加入錯題本；若原本已在錯題本內，答對次數歸零"""
@@ -155,8 +247,9 @@ def add_or_reset_wrong_book(new_wrong_items, word_details, filepath=WRONG_WORDS_
                 details_map[w] = word_details[w]
     save_wrong_book(wrong_map, details_map, filepath)
 
+
 def update_wrong_book_progress(correct_chis, filepath=WRONG_WORDS_FILE):
-    """錯題複習模式中，更新答對題目的累計次數，達標則移除"""
+    """錯題複習測驗中，更新答對題目的累計次數，達標則移除"""
     if not correct_chis:
         return [], []
 
@@ -177,107 +270,296 @@ def update_wrong_book_progress(correct_chis, filepath=WRONG_WORDS_FILE):
     save_wrong_book(wrong_map, details_map, filepath)
     return graduated, progressed
 
-# ==============================================================================
 
-def get_level_selection():
-    """讓使用者輸入要測驗的 Level"""
-    while True:
-        user_input = input("請選擇要考的 Level（例如 3-6、1,3,5，直接按 Enter 為全範圍 1-6）：").strip()
-        if not user_input:
-            return [1, 2, 3, 4, 5, 6]
+# ================= 統一排版格式化工具 =================
 
-        selected = set()
-        valid = True
-        for part in user_input.split(','):
-            part = part.strip()
-            if '-' in part:
-                bounds = part.split('-')
-                if len(bounds) == 2 and bounds[0].isdigit() and bounds[1].isdigit():
-                    start, end = int(bounds[0]), int(bounds[1])
-                    if 1 <= start <= end <= 6:
-                        selected.update(range(start, end + 1))
-                        continue
-                valid = False
-            elif part.isdigit() and 1 <= int(part) <= 6:
-                selected.add(int(part))
-            else:
-                valid = False
-
-        if valid and selected:
-            return sorted(selected)
-        print("⚠️ 格式錯誤，請輸入 1 到 6 之間的數字、區間（如 3-6）或逗號分隔（如 2,4,6）。")
-
-def make_hint(word):
-    """產生學測文意字彙風格的首尾字母與字數提示"""
-    if len(word) <= 2:
-        return f"{word[0]} _ (共 {len(word)} 字母)"
-    return f"{word[0]} {'_ ' * (len(word) - 2)}{word[-1]} (共 {len(word)} 字母)"
-
-def format_word_info(word, word_details):
-    """格式化輸出：單字 [KK音標] 詞性與完整解釋"""
+def format_word_card(word, word_details, indent="   "):
+    """將單字排版為整齊易讀的格式：單字 KK音標 [Level] 完整釋義"""
+    if word not in word_details:
+        return f"{indent}• {word}"
     info = word_details[word]
-    return f"{info['display']} {info['kk']} {info['chi']}"
+    lvl_val = info.get("level", "")
+    lvl_tag = f"[L{lvl_val}] " if isinstance(lvl_val, int) else (f"[{lvl_val}] " if lvl_val else "")
+    kk_part = f"  {info['kk']}" if info.get("kk") else ""
+    return f"{indent}• {lvl_tag}{info['display']}{kk_part}  {info['chi']}"
 
-def format_answers(eng_list, word_details):
-    """串接多個同義詞資訊"""
-    return "\n      • ".join([format_word_info(w, word_details) for w in eng_list])
 
-def run_quiz(word_list, word_details, scope_label, num_questions=10, use_hint=False, is_wrong_book_mode=False, wrong_streaks=None):
-    count = min(num_questions, len(word_list))
-    questions = random.sample(word_list, count)
-    
-    score = 0
-    answered_count = 0  # 追蹤實際已作答題數（支援中途退出）
-    aborted = False
-    session_wrong_records = []
-    wrong_items_to_save = []
-    correct_chis_in_wrong_mode = []
+def format_word_list_block(eng_list, word_details, indent="   "):
+    """多筆同義詞垂直整齊排列"""
+    return "\n".join([format_word_card(w, word_details, indent) for w in eng_list])
 
-    mode_text = "【學測字彙提示模式：鎖定單一單字】" if use_hint else "【同義詞寬鬆模式：任一同義詞皆可】"
-    
-    print(f"\n=== 學測英文單字測驗 ===")
-    print(f"測驗範圍：{scope_label}（題庫共 {len(word_list)} 題，本次測驗 {count} 題）")
-    print(f"{mode_text}")
-    print("💡 提示：作答過程中隨時輸入 q 可中途結束並結算目前進度\n")
 
-    for i, (eng_list, chi) in enumerate(questions, 1):
-        streak_badge = ""
-        if is_wrong_book_mode and wrong_streaks is not None:
-            cur_s = wrong_streaks.get(chi, 0)
-            streak_badge = f" [目前進度：{cur_s}/{REQUIRED_CORRECT_COUNT}]"
+# ================= 模式 3：單字／中文查詢字典模組 =================
 
-        print(f"第 {i} 題：{chi}{streak_badge}")
+def build_dictionary_index(level_texts):
+    """建立全 6 個 Level 的完整查詢索引"""
+    all_entries = []
+    for lvl in sorted(level_texts.keys()):
+        all_entries.extend(extract_entries_from_level_text(lvl, level_texts[lvl]))
+    return all_entries
 
-        if use_hint:
-            target_word = random.choice(eng_list)
-            print(f"提示：{make_hint(target_word)}")
-            ans = input("請輸入英文單字（或輸入 q 退出）：").strip().lower()
 
-            # 檢查是否中途退出
-            if ans in ("q", "quit"):
-                print("\n⏹️ 已中途結束本輪測驗，正在結算已作答題目...")
-                aborted = True
-                break
+def run_dictionary_mode(dict_entries):
+    """模式 3 互動查詢介面"""
+    print(f"\n{LINE_THICK}")
+    print("  📖 模式 3：學測單字庫即時查詢")
+    print("  💡 輸入英文單字或中文關鍵字即可查詢（輸入 q 返回主選單）")
+    print(LINE_THICK)
 
-            answered_count += 1
-            if ans == target_word:
-                others = [w for w in eng_list if w != target_word]
-                extra = f"\n   其他同義詞：\n      • {format_answers(others, word_details)}" if others else ""
-                print(f"✅ 答對了！{format_word_info(target_word, word_details)}{extra}\n")
-                score += 1
-                if is_wrong_book_mode:
-                    correct_chis_in_wrong_mode.append(chi)
+    while True:
+        query = input("\n請輸入查詢關鍵字：").strip()
+        if not query:
+            continue
+        if query.lower() in ("q", "quit"):
+            print("返回主選單...")
+            break
+
+        q_lower = query.lower()
+        exact_matches = []
+        partial_matches = []
+
+        for item in dict_entries:
+            variants = [
+                re.sub(r'\(\d+\)|\([a-zA-Z]+\)', '', v).strip()
+                for v in item["eng_lower"].split('/')
+            ]
+            if q_lower in variants:
+                exact_matches.append(item)
+            elif q_lower in item["eng_lower"] or query in item["chi"]:
+                partial_matches.append(item)
+
+        if not exact_matches and not partial_matches:
+            print(f"  ❌ 在大考中心 Level 1-6 字彙表中找不到與「{query}」相關的單字。")
+            continue
+
+        if exact_matches:
+            print(f"\n  🎯 完全符合「{query}」（共 {len(exact_matches)} 筆）：")
+            print(f"  {LINE_THIN}")
+            for item in exact_matches:
+                print(f"  [Level {item['level']}] {item['display']}  {item['kk']}")
+                print(f"            {item['chi']}")
+
+        if partial_matches:
+            show_limit = 15
+            extra_note = f"（僅顯示前 {show_limit} 筆）" if len(partial_matches) > show_limit else ""
+            print(f"\n  🔍 相關字詞（共 {len(partial_matches)} 筆{extra_note}）：")
+            print(f"  {LINE_THIN}")
+            for item in partial_matches[:show_limit]:
+                print(f"  [Level {item['level']}] {item['display']}  {item['kk']}  ->  {item['chi']}")
+
+
+# ================= 模式 4：錯題本複習單字瀏覽／字卡模組 =================
+
+def run_wrong_book_review_mode():
+    """模式 4：瀏覽錯題本、字卡遮罩背誦、關鍵字篩選或手動移除已熟記單字"""
+    while True:
+        wrong_map, wrong_details = load_wrong_book()
+        if not wrong_map:
+            print("\n🎉 目前錯題本 (wrong_words.txt) 是空的！沒有需要複習的錯題。")
+            return
+
+        items = list(wrong_map.items())
+
+        print(f"\n{LINE_THICK}")
+        print(f"  📚 模式 4：錯題本單字複習（目前共 {len(items)} 題）")
+        print(LINE_THIN)
+        print("  1. 完整列表總覽（顯示所有錯題、KK音標、完整釋義與進度）")
+        print("  2. 字卡默背模式（先看中文自己回想，按 Enter 揭曉英文答案）")
+        print("  3. 搜尋錯題本（輸入中文或英文關鍵字篩選）")
+        print("  4. 手動移除已背熟的錯題")
+        print("  q. 返回主選單")
+        print(LINE_THICK)
+
+        sub_choice = input("請選擇複習方式 (1 / 2 / 3 / 4 / q)：").strip().lower()
+
+        if sub_choice in ("q", "quit"):
+            break
+
+        if sub_choice == "1" or sub_choice == "":
+            print(f"\n{LINE_THICK}")
+            print(f"  📖 錯題本完整清單（累計答對 {REQUIRED_CORRECT_COUNT} 次自動畢業）")
+            print(LINE_THICK)
+            for idx, (chi, data) in enumerate(items, 1):
+                streak = data.get("streak", 0)
+                print(f"\n  [{idx:02d}] 題目：{chi}   (熟練進度：{streak}/{REQUIRED_CORRECT_COUNT})")
+                print(format_word_list_block(data["eng_list"], wrong_details, indent="       "))
+            print(f"\n{LINE_THICK}")
+            input("按 Enter 鍵返回上一層...")
+
+        elif sub_choice == "2":
+            deck = items[:]
+            random.shuffle(deck)
+            print(f"\n{LINE_THICK}")
+            print(f"  🗂️  字卡默背模式（共 {len(deck)} 張，按 Enter 翻面，輸入 q 提早結束）")
+            print(LINE_THICK)
+            for idx, (chi, data) in enumerate(deck, 1):
+                streak = data.get("streak", 0)
+                print(f"\n  卡片 ({idx}/{len(deck)})  [進度 {streak}/{REQUIRED_CORRECT_COUNT}]")
+                cmd = input(f"  中文題目：{chi}   👉 按 Enter 看答案：").strip().lower()
+                if cmd in ("q", "quit"):
+                    print("  ⏹️ 結束字卡複習。")
+                    break
+                print(format_word_list_block(data["eng_list"], wrong_details, indent="     "))
+                print(f"  {LINE_THIN}")
+
+        elif sub_choice == "3":
+            kw = input("\n請輸入要搜尋的錯題關鍵字（中文或英文）：").strip().lower()
+            if not kw:
+                continue
+            found = 0
+            print(f"\n{LINE_THIN}")
+            for idx, (chi, data) in enumerate(items, 1):
+                eng_joined = " ".join(data["eng_list"]).lower()
+                detail_joined = " ".join(
+                    wrong_details[w]["chi"].lower() for w in data["eng_list"] if w in wrong_details
+                )
+                if kw in chi.lower() or kw in eng_joined or kw in detail_joined:
+                    found += 1
+                    streak = data.get("streak", 0)
+                    print(f"  [{idx:02d}] 題目：{chi}   (熟練進度：{streak}/{REQUIRED_CORRECT_COUNT})")
+                    print(format_word_list_block(data["eng_list"], wrong_details, indent="       "))
+                    print()
+            if found == 0:
+                print(f"  ❌ 錯題本中找不到包含「{kw}」的紀錄。")
             else:
-                correct_info = format_word_info(target_word, word_details)
-                print(f"❌ 答錯了！正確答案是：{correct_info}\n")
-                session_wrong_records.append((correct_info, chi, ans))
-                wrong_items_to_save.append((eng_list, chi))
-        else:
-            ans = input("請輸入英文單字（或輸入 q 退出）：").strip().lower()
+                print(f"  共找到 {found} 筆符合的錯題。")
+            print(LINE_THIN)
+            input("按 Enter 鍵返回上一層...")
 
-            # 檢查是否中途退出
-            if ans in ("q", "quit"):
-                print("\n⏹️ 已中途結束本輪測驗，正在結算已作答題目...")
+        elif sub_choice == "4":
+            print(f"\n{LINE_THIN}")
+            print("  🗑️  手動移除錯題（請對照左側編號）")
+            print(LINE_THIN)
+            for idx, (chi, data) in enumerate(items, 1):
+                eng_str = " / ".join(data["eng_list"])
+                print(f"  [{idx:02d}] {chi:<18} ->  {eng_str}  [進度 {data.get('streak', 0)}/{REQUIRED_CORRECT_COUNT}]")
+            print(LINE_THIN)
+            del_input = input("請輸入要移除的題號（可用逗號分隔多個，例如 1,3，或輸入 q 取消）：").strip().lower()
+            if del_input in ("q", "quit") or not del_input:
+                continue
+
+            removed_chis = []
+            for part in del_input.split(","):
+                part = part.strip()
+                if part.isdigit():
+                    num = int(part)
+                    if 1 <= num <= len(items):
+                        target_chi = items[num - 1][0]
+                        if target_chi in wrong_map:
+                            wrong_map.pop(target_chi)
+                            removed_chis.append(target_chi)
+
+            if removed_chis:
+                save_wrong_book(wrong_map, wrong_details)
+                print(f"  ✅ 已從錯題本移除 {len(removed_chis)} 題：{', '.join(removed_chis)}")
+            else:
+                print("  ⚠️ 未移除任何題目，請確認輸入的題號是否正確。")
+        else:
+            print("  ⚠️ 無效選項，請輸入 1、2、3、4 或 q。")
+
+
+# ================= 模式 5：自訂考題讀寫與管理模組 =================
+
+def load_custom_words(filepath=CUSTOM_WORDS_FILE):
+    """讀取自訂單字庫 (custom_words.txt)"""
+    if not os.path.exists(filepath):
+        return []
+    entries = []
+    with open(filepath, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entries.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return entries
+
+
+def save_custom_words(entries, filepath=CUSTOM_WORDS_FILE):
+    """寫入自訂單字庫 (custom_words.txt)"""
+    with open(filepath, "w", encoding="utf-8") as f:
+        for item in entries:
+            f.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+
+def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
+    """模式 5：自訂考題主選單（測驗、從PDF快速匯入、手動新增、管理字庫）"""
+    while True:
+        custom_entries = load_custom_words()
+        print(f"\n{LINE_THICK}")
+        print(f"  📝 模式 5：自訂考題專屬字庫（目前共 {len(custom_entries)} 個自訂單字）")
+        print(LINE_THIN)
+        print("  1. 開始自訂考題測驗（可自訂本輪題數，預設 10 題）")
+        print("  2. 從大考中心 PDF 快速匯入單字（輸入英文單字，自動抓取音標與釋義）")
+        print("  3. 手動輸入新增考題（適合補充課外單字或片語）")
+        print("  4. 檢視／刪除自訂考題庫")
+        print("  q. 返回主選單")
+        print(LINE_THICK)
+
+        choice = input("請選擇操作 (1 / 2 / 3 / 4 / q)：").strip().lower()
+
+        if choice in ("q", "quit"):
+            break
+
+        # 1. 開始自訂考題測驗
+        if choice == "1" or choice == "":
+            if not custom_entries:
+                print("\n  ⚠️ 目前自訂字庫是空的！請先選擇 2 或 3 新增單字。")
+                continue
+
+            q_num_str = input(f"請輸入本輪測驗題數（直接按 Enter 預設 10 題，最多 {len(custom_entries)} 題）：").strip()
+            num_q = int(q_num_str) if q_num_str.isdigit() and int(q_num_str) > 0 else 10
+
+            pos_choice = input("是否顯示「詞性提示」？(y/n)：").strip().lower()
+            enable_pos_hint = (pos_choice == "y")
+
+            hint_choice = input("是否開啟學測「首尾字母＋字數提示」？(y/n)：").strip().lower()
+            enable_letter_hint = (hint_choice == "y")
+
+            words, details = build_quiz_data_from_entries(custom_entries, include_pos=enable_pos_hint)
+            if not words:
+                print("  ⚠️ 自訂字庫無法解析出有效題目，請檢查中文釋義格式。")
+                continue
+
+            run_quiz(
+                words,
+                details,
+                scope_label="自訂考題庫 (custom_words.txt)",
+                num_questions=num_q,
+                use_letter_hint=enable_letter_hint,
+                use_pos_hint=enable_pos_hint,
+                is_wrong_book_mode=False
+            )
+            input("\n按 Enter 鍵返回模式 5 選單...")
+
+        # 2. 從大考中心 PDF 快速匯入
+        elif choice == "2":
+            cached_level_texts = get_cached_levels(cached_level_texts)
+            if cached_level_texts is None:
+                continue
+            if cached_dict_entries is None:
+                cached_dict_entries = build_dictionary_index(cached_level_texts)
+
+            print(f"\n  {LINE_THIN}")
+            print("  📥 輸入要匯入的英文單字，可用逗號或空格分隔（例如：abandon, capacity, fragile）")
+            raw_input = input("  請輸入單字清單（輸入 q 取消）：").strip()
+            if raw_input.lower() in ("q", "quit") or not raw_input:
+                continue
+
+            target_words = [w.strip().lower() for w in re.split(r'[,，\s]+', raw_input) if w.strip()]
+            existing_lowers = {item["eng_lower"] for item in custom_entries}
+
+            added_count = 0
+            not_found = []
+            already_exists = []
+
+            for tw in target_words:
+                matched_items = []
+                for item in cached_dict_entries:
+                    variants = [
+                        re.sub
                 aborted = True
                 break
 
