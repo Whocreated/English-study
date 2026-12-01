@@ -559,116 +559,373 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
                 matched_items = []
                 for item in cached_dict_entries:
                     variants = [
-                        re.sub
+                        re.sub(r'\(\d+\)|\([a-zA-Z]+\)', '', v).strip()
+                        for v in item["eng_lower"].split('/')
+                    ]
+                    if tw in variants:
+                        matched_items.append(item)
+
+                if not matched_items:
+                    not_found.append(tw)
+                    continue
+
+                for m_item in matched_items:
+                    if m_item["eng_lower"] in existing_lowers:
+                        already_exists.append(m_item["display"])
+                    else:
+                        custom_entries.append({
+                            "level": m_item["level"],
+                            "display": m_item["display"],
+                            "kk": m_item["kk"],
+                            "chi": m_item["chi"],
+                            "eng_lower": m_item["eng_lower"]
+                        })
+                        existing_lowers.add(m_item["eng_lower"])
+                        added_count += 1
+                        print(f"  ✅ 已匯入：[L{m_item['level']}] {m_item['display']} {m_item['kk']} {m_item['chi']}")
+
+            if added_count > 0:
+                save_custom_words(custom_entries)
+            if already_exists:
+                print(f"  ℹ️ 已存在於自訂字庫（略過）：{', '.join(set(already_exists))}")
+            if not_found:
+                print(f"  ❌ PDF 題庫中找不到以下單字（可改用選項 3 手動新增）：{', '.join(not_found)}")
+
+        # 3. 手動輸入新增考題
+        elif choice == "3":
+            print(f"\n  {LINE_THIN}")
+            print("  ✏️  手動新增自訂單字（輸入 q 結束新增）")
+            print("  格式說明：依序輸入英文、KK音標（可按 Enter 跳過）、詞性與中文（如 vt. 放棄;遺棄）")
+            print(f"  {LINE_THIN}")
+            added = 0
+            while True:
+                eng = input("\n  1) 英文單字或片語（輸入 q 結束）：").strip()
+                if eng.lower() in ("q", "quit") or not eng:
+                    break
+                kk = input("  2) KK 音標（選填，可直接按 Enter 跳過）：").strip()
+                if kk and not (kk.startswith("[") or kk.startswith("/")):
+                    kk = f"[{kk}]"
+                chi = input("  3) 詞性與中文解釋（例如 vt. 放棄;遺棄）：").strip()
+                if not chi:
+                    print("  ⚠️ 中文解釋不可為空，此筆略過。")
+                    continue
+
+                custom_entries.append({
+                    "level": "自訂",
+                    "display": eng,
+                    "kk": kk,
+                    "chi": chi,
+                    "eng_lower": eng.lower()
+                })
+                save_custom_words(custom_entries)
+                added += 1
+                print(f"  ✅ 已儲存：{eng} {kk} {chi}")
+
+            if added > 0:
+                print(f"\n  💾 本次共新增 {added} 筆自訂考題！")
+
+        # 4. 檢視／刪除自訂考題庫
+        elif choice == "4":
+            if not custom_entries:
+                print("\n  ⚠️ 目前自訂字庫是空的！")
+                continue
+            print(f"\n  {LINE_THICK}")
+            print(f"  📋 自訂考題庫清單（共 {len(custom_entries)} 筆）")
+            print(f"  {LINE_THIN}")
+            for idx, item in enumerate(custom_entries, 1):
+                lvl_tag = f"[L{item['level']}]" if isinstance(item.get("level"), int) else "[自訂]"
+                kk_str = f" {item['kk']}" if item.get("kk") else ""
+                print(f"  [{idx:02d}] {lvl_tag} {item['display']}{kk_str}  ->  {item['chi']}")
+            print(f"  {LINE_THIN}")
+
+            del_input = input("輸入要刪除的題號（可用逗號分隔如 1,3，輸入 all 清空全部，直接 Enter 返回）：").strip().lower()
+            if not del_input or del_input in ("q", "quit"):
+                continue
+            if del_input == "all":
+                confirm = input("  ⚠️ 確定要清空所有自訂考題嗎？(y/n)：").strip().lower()
+                if confirm == "y":
+                    save_custom_words([])
+                    print("  🗑️ 已清空自訂考題庫。")
+                continue
+
+            del_indices = set()
+            for part in del_input.split(","):
+                part = part.strip()
+                if part.isdigit():
+                    num = int(part)
+                    if 1 <= num <= len(custom_entries):
+                        del_indices.add(num - 1)
+
+            if del_indices:
+                new_entries = [item for i, item in enumerate(custom_entries) if i not in del_indices]
+                save_custom_words(new_entries)
+                print(f"  ✅ 已刪除 {len(del_indices)} 筆自訂考題。")
+            else:
+                print("  ⚠️ 未刪除任何題目，請確認題號是否正確。")
+        else:
+            print("  ⚠️ 無效選項，請輸入 1、2、3、4 或 q。")
+
+    return cached_level_texts, cached_dict_entries
+
+
+# ================= 測驗核心與輔助函式 =================
+
+def get_level_selection():
+    """讓使用者輸入要測驗的 Level"""
+    while True:
+        user_input = input("請選擇要考的 Level（例如 3-6、1,3,5，直接按 Enter 為全範圍 1-6）：").strip()
+        if not user_input:
+            return [1, 2, 3, 4, 5, 6]
+
+        selected = set()
+        valid = True
+        for part in user_input.split(','):
+            part = part.strip()
+            if '-' in part:
+                bounds = part.split('-')
+                if len(bounds) == 2 and bounds[0].isdigit() and bounds[1].isdigit():
+                    start, end = int(bounds[0]), int(bounds[1])
+                    if 1 <= start <= end <= 6:
+                        selected.update(range(start, end + 1))
+                        continue
+                valid = False
+            elif part.isdigit() and 1 <= int(part) <= 6:
+                selected.add(int(part))
+            else:
+                valid = False
+
+        if valid and selected:
+            return sorted(selected)
+        print("  ⚠️ 格式錯誤，請輸入 1 到 6 之間的數字、區間（如 3-6）或逗號分隔（如 2,4,6）。")
+
+
+def strip_pos_prefix(text):
+    """若關閉詞性提示，移除題目開頭的 '(vt.) ' 標記"""
+    return re.sub(r'^\([a-zA-Z.]+\)\s*', '', text)
+
+
+def make_hint(word):
+    """產生學測文意字彙風格的首尾字母與字數提示"""
+    if len(word) <= 2:
+        return f"{word[0]} _  (共 {len(word)} 字母)"
+    return f"{word[0]} {'_ ' * (len(word) - 2)}{word[-1]}  (共 {len(word)} 字母)"
+
+
+def run_quiz(word_list, word_details, scope_label, num_questions=10, use_letter_hint=False, use_pos_hint=True, is_wrong_book_mode=False, wrong_streaks=None):
+    count = min(num_questions, len(word_list))
+    questions = random.sample(word_list, count)
+
+    score = 0
+    answered_count = 0
+    aborted = False
+    session_wrong_records = []
+    wrong_items_to_save = []
+    correct_chis_in_wrong_mode = []
+
+    letter_mode_str = "首尾字母提示：開" if use_letter_hint else "首尾字母提示：關"
+    pos_mode_str = "詞性提示：開" if use_pos_hint else "詞性提示：關"
+
+    print(f"\n{LINE_THICK}")
+    print(f"  ✍️  學測英文單字測驗")
+    print(f"  測驗範圍：{scope_label}（題庫共 {len(word_list)} 題，本次 {count} 題）")
+    print(f"  提示設定：【{pos_mode_str} ｜ {letter_mode_str}】")
+    print(f"  操作說明：作答過程中隨時輸入 q 可中途結束並結算進度")
+    print(LINE_THICK)
+
+    for i, (eng_list, chi) in enumerate(questions, 1):
+        display_chi = chi if use_pos_hint else strip_pos_prefix(chi)
+
+        streak_badge = ""
+        if is_wrong_book_mode and wrong_streaks is not None:
+            cur_s = wrong_streaks.get(chi, 0)
+            streak_badge = f"  [熟練進度：{cur_s}/{REQUIRED_CORRECT_COUNT}]"
+
+        print(f"\n第 {i:02d} 題：{display_chi}{streak_badge}")
+
+        if use_letter_hint:
+            target_word = random.choice(eng_list)
+            print(f"字彙提示：{make_hint(target_word)}")
+            ans = input("請輸入英文（或 q 退出）：").strip().lower()
+
+            if ans in ("q", "quit"):
+                print("\n⏹️ 已中途結束本輪測驗，正在結算已作答題目...")
+                aborted = True
+                break
+
+            answered_count += 1
+            if ans == target_word:
+                print("✅ 答對了！")
+                print(format_word_card(target_word, word_details))
+                others = [w for w in eng_list if w != target_word]
+                if others:
+                    print("   其他同義詞：")
+                    print(format_word_list_block(others, word_details, indent="     "))
+                score += 1
+                if is_wrong_book_mode:
+                    correct_chis_in_wrong_mode.append(chi)
+            else:
+                print("❌ 答錯了！正確答案是：")
+                print(format_word_card(target_word, word_details))
+                session_wrong_records.append(([target_word], display_chi, ans))
+                wrong_items_to_save.append((eng_list, chi))
+        else:
+            ans = input("請輸入英文（或 q 退出）：").strip().lower()
+
+            if ans in ("q", "quit"):
+                print("\n⏹️ 已中途結束本輪測驗，正在結算已作答題目...")
                 aborted = True
                 break
 
             answered_count += 1
             if ans in eng_list:
+                print("✅ 答對了！")
+                print(format_word_card(ans, word_details))
                 others = [w for w in eng_list if w != ans]
-                extra = f"\n   其他同義詞：\n      • {format_answers(others, word_details)}" if others else ""
-                print(f"✅ 答對了！{format_word_info(ans, word_details)}{extra}\n")
+                if others:
+                    print("   其他同義詞：")
+                    print(format_word_list_block(others, word_details, indent="     "))
                 score += 1
                 if is_wrong_book_mode:
                     correct_chis_in_wrong_mode.append(chi)
             else:
-                all_ans_info = format_answers(eng_list, word_details)
-                print(f"❌ 答錯了！可接受的答案：\n      • {all_ans_info}\n")
-                session_wrong_records.append((all_ans_info.replace("\n      • ", " / "), chi, ans))
+                print("❌ 答錯了！可接受的答案有：")
+                print(format_word_list_block(eng_list, word_details))
+                session_wrong_records.append((eng_list, display_chi, ans))
                 wrong_items_to_save.append((eng_list, chi))
 
-    print("==================================")
+        print(LINE_THIN)
+
+    print(f"\n{LINE_THICK}")
     if answered_count == 0:
-        print("本次尚未作答任何題目，直接返回主選單。")
+        print("  本次尚未作答任何題目，直接返回主選單。")
+        print(LINE_THICK)
         return
 
-    status_label = "測驗中途結束！" if aborted else "測驗結束！"
-    print(f"{status_label} 你的得分：{score} / {answered_count}")
+    status_label = "⏹️ 測驗中途結束！" if aborted else "🏁 測驗結束！"
+    accuracy = round((score / answered_count) * 100)
+    print(f"  {status_label}  本次得分：{score} / {answered_count}（答對率 {accuracy}%）")
+    print(LINE_THICK)
 
     if wrong_items_to_save:
         add_or_reset_wrong_book(wrong_items_to_save, word_details)
         reset_note = "（答對次數已歸零）" if is_wrong_book_mode else ""
-        print(f"💾 已將本次答錯的 {len(wrong_items_to_save)} 題寫入 wrong_words.txt！{reset_note}")
+        print(f"  💾 已將本次答錯的 {len(wrong_items_to_save)} 題寫入 wrong_words.txt！{reset_note}")
 
     if is_wrong_book_mode and correct_chis_in_wrong_mode:
         graduated, progressed = update_wrong_book_progress(correct_chis_in_wrong_mode)
         if progressed:
-            print(f"📈 進度推進（累計答對 1/{REQUIRED_CORRECT_COUNT} 次，再對 1 次即可移除）：")
-            for chi, s in progressed:
-                print(f"   • {chi}")
+            print(f"\n  📈 進度推進（累計答對 1/{REQUIRED_CORRECT_COUNT} 次，再對 1 次即可畢業）：")
+            for c, s in progressed:
+                print(f"     • {c}")
         if graduated:
-            print(f"🎓 恭喜完全掌握（累計答對 {REQUIRED_CORRECT_COUNT}/{REQUIRED_CORRECT_COUNT} 次），已從錯題本移除：")
-            for chi in graduated:
-                print(f"   • {chi}")
+            print(f"\n  🎓 恭喜完全掌握（累計答對 {REQUIRED_CORRECT_COUNT}/{REQUIRED_CORRECT_COUNT} 次），已從錯題本移除：")
+            for c in graduated:
+                print(f"     • {c}")
 
     if session_wrong_records:
-        print("\n【本輪錯題複習】")
-        for correct_info, chi, user_ans in session_wrong_records:
-            print(f"- 題目「{chi}」 | 正解：{correct_info} | 你的答案：{user_ans}")
+        print(f"\n  【本輪錯題快速複習】")
+        print(f"  {LINE_THIN}")
+        for idx, (correct_words, c_label, user_ans) in enumerate(session_wrong_records, 1):
+            user_str = user_ans if user_ans else "(未作答)"
+            print(f"  {idx}. 題目：{c_label}   |   你的輸入：{user_str}")
+            print(format_word_list_block(correct_words, word_details, indent="     "))
+            print()
+
 
 def main():
-    cached_level_texts = None  # 快取 PDF 解析結果，避免重複讀取耗時
+    cached_level_texts = None
+    cached_dict_entries = None
 
     while True:
         wrong_map, wrong_details = load_wrong_book()
         wrong_count = len(wrong_map)
+        custom_count = len(load_custom_words())
 
-        print("\n==================================")
-        print("=== 學測英文單字測驗主選單 ===")
-        print("1. 一般測驗（從大考中心 PDF 自選 Level 1-6）")
-        print(f"2. 專門考錯題本（目前累積 {wrong_count} 題錯題，需累計答對 {REQUIRED_CORRECT_COUNT} 次才移除）")
-        print("q. 離開程式")
-        print("==================================")
+        print(f"\n{LINE_THICK}")
+        print("  🎓 學測英文單字測驗系統主選單")
+        print(LINE_THIN)
+        print("  1. 一般測驗（從大考中心 PDF 自選 Level 1-6）")
+        print(f"  2. 錯題本測驗（目前累積 {wrong_count} 題錯題，累計答對 {REQUIRED_CORRECT_COUNT} 次移除）")
+        print("  3. 單字／中文查詢字典（查詢單字 Level、KK音標與完整釋義）")
+        print("  4. 錯題本複習單字（完整瀏覽、字卡默背、搜尋與管理錯題）")
+        print(f"  5. 自訂考題（專屬單字庫測驗、從 PDF 匯入與管理，目前 {custom_count} 題）")
+        print("  q. 離開程式")
+        print(LINE_THICK)
 
-        mode_choice = input("請輸入選項 (1 / 2 / q)：").strip().lower()
+        mode_choice = input("請輸入選項 (1 / 2 / 3 / 4 / 5 / q)：").strip().lower()
 
         if mode_choice == "q":
             print("\n👋 測驗結束，祝學測英文順利拿滿級分！")
             break
 
+        # 模式 5：自訂考題
+        if mode_choice == "5":
+            cached_level_texts, cached_dict_entries = run_custom_quiz_mode(
+                cached_level_texts, cached_dict_entries
+            )
+            continue
+
+        # 模式 4：錯題本複習單字
+        if mode_choice == "4":
+            run_wrong_book_review_mode()
+            continue
+
+        # 模式 3：查詢字典
+        if mode_choice == "3":
+            cached_level_texts = get_cached_levels(cached_level_texts)
+            if cached_level_texts is None:
+                break
+            if cached_dict_entries is None:
+                cached_dict_entries = build_dictionary_index(cached_level_texts)
+            run_dictionary_mode(cached_dict_entries)
+            continue
+
+        # 模式 2：錯題本測驗
         if mode_choice == "2":
             if wrong_count == 0:
-                print("\n⚠️ 目前 wrong_words.txt 裡面還沒有任何錯題喔！請先選擇 1 進行一般測驗。")
+                print("\n  ⚠️ 目前 wrong_words.txt 裡面還沒有任何錯題喔！請先選擇 1 進行一般測驗。")
                 continue
+            pos_choice = input("是否顯示「詞性提示」？(y/n)：").strip().lower()
+            enable_pos_hint = (pos_choice == "y")
+
+            hint_choice = input("是否開啟學測「首尾字母＋字數提示」？(y/n)：").strip().lower()
+            enable_letter_hint = (hint_choice == "y")
+
             words = [(data["eng_list"], chi) for chi, data in wrong_map.items()]
             streaks = {chi: data["streak"] for chi, data in wrong_map.items()}
             details = wrong_details
-            scope = "錯題本複習 (wrong_words.txt)"
+            scope = "錯題本測驗 (wrong_words.txt)"
             is_wrong_mode = True
-        elif mode_choice == "1" or mode_choice == "":
-            if cached_level_texts is None:
-                target_pdf = PDF_FILE
-                if not os.path.exists(target_pdf):
-                    pdfs = [f for f in os.listdir(BASE_DIR) if f.lower().endswith(".pdf")]
-                    if pdfs:
-                        target_pdf = os.path.join(BASE_DIR, pdfs[0])
-                        print(f"\n自動偵測到 PDF 檔案：{pdfs[0]}")
-                    else:
-                        print(f"\n❌ 在 {BASE_DIR} 找不到任何 PDF 檔案，請確認檔案位置。")
-                        break
 
-                print("\n正在讀取 PDF 單字庫（僅首次載入需稍候）...")
-                raw_text = extract_text_from_pdf(target_pdf)
-                cached_level_texts = split_text_by_levels(raw_text)
+        # 模式 1：一般測驗
+        elif mode_choice == "1" or mode_choice == "":
+            cached_level_texts = get_cached_levels(cached_level_texts)
+            if cached_level_texts is None:
+                break
 
             levels = get_level_selection()
-            words, details = parse_selected_levels(cached_level_texts, levels)
+
+            pos_choice = input("是否顯示「詞性提示」？(y/n)：").strip().lower()
+            enable_pos_hint = (pos_choice == "y")
+
+            hint_choice = input("是否開啟學測「首尾字母＋字數提示」？(y/n)：").strip().lower()
+            enable_letter_hint = (hint_choice == "y")
+
+            words, details = parse_selected_levels(cached_level_texts, levels, include_pos=enable_pos_hint)
             streaks = None
             scope = ", ".join([f"Level {lvl}" for lvl in levels])
             is_wrong_mode = False
         else:
-            print("⚠️ 無效的選項，請輸入 1、2 或 q。")
+            print("  ⚠️ 無效的選項，請輸入 1、2、3、4、5 或 q。")
             continue
-
-        hint_choice = input("是否開啟學測「首尾字母＋字數提示」？(y/n)：").strip().lower()
-        enable_hint = (hint_choice == "y")
 
         run_quiz(
             words,
             details,
             scope_label=scope,
             num_questions=10,
-            use_hint=enable_hint,
+            use_letter_hint=enable_letter_hint,
+            use_pos_hint=enable_pos_hint,
             is_wrong_book_mode=is_wrong_mode,
             wrong_streaks=streaks
         )
@@ -677,6 +934,7 @@ def main():
         if next_step == "q":
             print("\n👋 測驗結束，祝學測英文順利拿滿級分！")
             break
+
 
 if __name__ == "__main__":
     main()
