@@ -569,1882 +569,86 @@ def run_batch_pdf_import(cached_vocab_entries):
 
         import_log[fname] = fhash
         processed_count += 1
-        total_new {}
+        total_new_vocab += new_v
+        total_new_choice += new_c
+        total_new_reading += new_r
+        total_new_trans += new_t
 
+        print(f"     {c_text('✅ 已匯出純文字：', Colors.GREEN)}imported_pdfs_txt/{os.path.basename(parsed['exported_txt'])}")
+        print(f"     {c_text('📊 新增題目：', Colors.CYAN)}單字 +{new_v} ｜ 選擇 +{new_c} ｜ 閱讀 +{new_r} 篇 ｜ 翻譯 +{new_t}")
 
-def save_import_log(log_data):
-    with open(IMPORT_LOG_FILE, "w", encoding="utf-8") as f:
-        json.dump(log_data, f, ensure_ascii=False, indent=2)
+    if processed_count > 0:
+        if total_new_vocab > 0 or not os.path.exists(VOCAB_TXT_FILE):
+            save_vocab_to_txt(master_vocab, VOCAB_TXT_FILE)
+        if total_new_choice > 0:
+            save_jsonl_bank(choice_bank, CHOICE_BANK_FILE)
+        if total_new_reading > 0:
+            save_jsonl_bank(reading_bank, READING_BANK_FILE)
+        if total_new_trans > 0:
+            save_jsonl_bank(trans_bank, TRANSLATION_BANK_FILE)
+        save_import_log(import_log)
 
-
-def extract_answer_key_map(full_text):
-    """
-    從考卷或詳解本文字中自動抓取標準答案對照表（如 '1. A 2. C' 或 '1~5: A B C D A' 或 '答案：(B)'）
-    """
-    ans_map = {}
-    for m in re.finditer(r'(?:^|[\s,，;；])(\d{1,2})\s*[.)．、:：]\s*[\(（]?\s*([A-D])\s*[\)）]?(?=$|[\s,，;；])', full_text):
-        q_num = int(m.group(1))
-        if 1 <= q_num <= 60:
-            ans_map[q_num] = m.group(2).upper()
-
-    for m in re.finditer(r'(\d{1,2})\s*[-~～]\s*(\d{1,2})\s*[:：]?\s*([A-D\s]{2,20})', full_text):
-        start_q = int(m.group(1))
-        end_q = int(m.group(2))
-        letters = re.findall(r'[A-D]', m.group(3))
-        if len(letters) == (end_q - start_q + 1):
-            for offset, lt in enumerate(letters):
-                ans_map[start_q + offset] = lt
-    return ans_map
-
-
-def parse_exam_pdf_into_banks(pdf_path, source_tag):
-    """
-    將單份學測／模考／單字 PDF 解析為：
-    1. 乾淨的純文字檔備份 (imported_pdfs_txt/<檔名>.txt)
-    2. 單字條目 (vocab_items)
-    3. 選擇題 (choice_items)
-    4. 閱讀測驗題組 (reading_items)
-    5. 中譯英題目 (trans_items)
-    """
-    os.makedirs(EXPORTED_TXT_DIR, exist_ok=True)
-    raw_lines_text = extract_text_from_pdf(pdf_path, preserve_newlines=True)
-    merged_text = extract_text_from_pdf(pdf_path, preserve_newlines=False)
-
-    txt_filename = os.path.splitext(os.path.basename(pdf_path))[0] + ".txt"
-    exported_txt_path = os.path.join(EXPORTED_TXT_DIR, txt_filename)
-    with open(exported_txt_path, "w", encoding="utf-8") as f:
-        f.write(f"# 來源檔案：{os.path.basename(pdf_path)}\n\n")
-        f.write(raw_lines_text)
-
-    vocab_items = []
-    level_texts = split_text_by_levels(merged_text)
-    if level_texts:
-        for lvl in sorted(level_texts.keys()):
-            vocab_items.extend(extract_entries_from_level_text(lvl, level_texts[lvl]))
-    elif len(re.findall(r'\[[^\]]+\]', merged_text)) >= 15:
-        vocab_items.extend(extract_entries_from_level_text(3, merged_text))
-
-    ans_map = extract_answer_key_map(raw_lines_text)
-
-    choice_items = []
-    q_pattern = re.compile(
-        r'(?:^|\n)\s*(\d{1,2})\s*[.)．、]\s*(.+?)\n'
-        r'\s*[\(（]A[\)）]\s*(.+?)\s*[\(（]B[\)）]\s*(.+?)\s*'
-        r'(?:\n\s*)?[\(（]C[\)）]\s*(.+?)\s*[\(（]D[\)）]\s*(.+?)(?=\n|$)',
-        re.DOTALL
-    )
-
-    for m in q_pattern.finditer(raw_lines_text):
-        q_num = int(m.group(1))
-        q_stem = re.sub(r'\s+', ' ', m.group(2)).strip()
-        opt_a = re.sub(r'\s+', ' ', m.group(3)).strip()
-        opt_b = re.sub(r'\s+', ' ', m.group(4)).strip()
-        opt_c = re.sub(r'\s+', ' ', m.group(5)).strip()
-        opt_d = re.sub(r'\s+', ' ', m.group(6)).strip()
-
-        if len(q_stem) < 8:
-            continue
-
-        tail_snippet = raw_lines_text[m.end():m.end() + 260]
-        local_ans_m = re.search(r'(?:答案|解答|Ans)\s*[:：]?\s*[\(（]?\s*([A-D])\s*[\)）]?', tail_snippet, re.IGNORECASE)
-        ans_letter = local_ans_m.group(1).upper() if local_ans_m else ans_map.get(q_num, "")
-
-        exp_m = re.search(r'(?:解析|詳解|說明)\s*[:：]\s*(.+?)(?=\n\s*\d{1,2}\s*[.)．、]|\n\s*[\(（]A[\)）]|$)', tail_snippet, re.DOTALL)
-        exp_text = re.sub(r'\s+', ' ', exp_m.group(1)).strip() if exp_m else f"來源：{source_tag} 第 {q_num} 題"
-        if not ans_letter:
-            ans_letter = "A"
-            exp_text += "（原檔未附標準答案，預設標記 A，可於 choice_bank.txt 調整）"
-
-        cat_label = "克漏字" if q_num >= 11 and q_num <= 20 else "詞彙題"
-        choice_items.append({
-            "category": f"{source_tag}｜{cat_label}",
-            "question": q_stem,
-            "options": {"A": opt_a, "B": opt_b, "C": opt_c, "D": opt_d},
-            "answer": ans_letter,
-            "explanation": exp_text
-        })
-
-    reading_items = []
-    passage_pattern = re.compile(
-        r'(?:第\s*\d+\s*至\s*\d+\s*題為題組|閱讀測驗[^\n]*)\s*\n'
-        r'([A-Za-z0-9\s,.;:\'\"()\-\—\–\n]{380,3500}?)'
-        r'(?=\n\s*\d{1,2}\s*[.)．、]\s*[A-Za-z])',
-        re.DOTALL
-    )
-    for idx_p, pm in enumerate(passage_pattern.finditer(raw_lines_text), 1):
-        passage_body = re.sub(r'\s+', ' ', pm.group(1)).strip()
-        if len(passage_body) < 350:
-            continue
-        after_passage = raw_lines_text[pm.end():pm.end() + 2500]
-        sub_qs = []
-        for sqm in q_pattern.finditer(after_passage):
-            sq_num = int(sqm.group(1))
-            sq_stem = re.sub(r'\s+', ' ', sqm.group(2)).strip()
-            sq_opts = {
-                "A": re.sub(r'\s+', ' ', sqm.group(3)).strip(),
-                "B": re.sub(r'\s+', ' ', sqm.group(4)).strip(),
-                "C": re.sub(r'\s+', ' ', sqm.group(5)).strip(),
-                "D": re.sub(r'\s+', ' ', sqm.group(6)).strip(),
-            }
-            sq_ans = ans_map.get(sq_num, "A")
-            sub_qs.append({
-                "question": sq_stem,
-                "options": sq_opts,
-                "answer": sq_ans,
-                "explanation": f"來源：{source_tag} 第 {sq_num} 題"
-            })
-            if len(sub_qs) >= 5:
-                break
-
-        if len(sub_qs) >= 2:
-            reading_items.append({
-                "title": f"{source_tag}｜閱讀題組 #{idx_p}",
-                "passage": passage_body,
-                "questions": sub_qs,
-                "vocab_notes": ""
-            })
-
-    trans_items = []
-    trans_sec = re.search(r'(?:中譯英|翻譯題)(.+?)(?=英文作文|第貳部分|寫作測驗|$)', raw_lines_text, re.DOTALL)
-    if trans_sec:
-        sec_text = trans_sec.group(1)
-        for tm in re.finditer(r'(?:^|\n)\s*[12]\s*[.)．、]\s*([^\n]{8,120}[\u4e00-\u9fff][^\n]{2,120})', sec_text):
-            chi_line = tm.group(1).strip()
-            after_t = sec_text[tm.end():tm.end() + 300]
-            ref_m = re.search(r'(?:參考答案|範文|解答|Ans)?\s*[:：]?\s*([A-Z][A-Za-z0-9\s,;:\'\"\-]{15,220}[.?!])', after_t)
-            if ref_m:
-                ref_en = re.sub(r'\s+', ' ', ref_m.group(1)).strip()
-                kws = list(dict.fromkeys(re.findall(r'\b[a-zA-Z]{5,}\b', ref_en)))[:6]
-                trans_items.append({
-                    "topic": f"{source_tag}｜中譯英",
-                    "chinese": chi_line,
-                    "reference": ref_en,
-                    "keywords": kws,
-                    "grammar_tip": f"來源：{source_tag}"
-                })
-
-    return {
-        "exported_txt": exported_txt_path,
-        "vocab": vocab_items,
-        "choice": choice_items,
-        "reading": reading_items,
-        "translation": trans_items
-    }
-
-
-def run_batch_pdf_import(cached_vocab_entries):
-    """主選單選項 5：一鍵批量掃描並匯入資料夾內所有學測英文 PDF"""
     print(f"\n{LINE_THICK}")
-    print(f"  {c_text('📂 批量匯入所有學測英文 PDF 到文字檔', Colors.CYAN, Colors.BOLD)}")
-    print(LINE_THIN)
-    print(f"  預設掃描資料夾：{c_text(BASE_DIR, Colors.WHITE)}")
-    print(f"  純文字備份目錄：{c_text('imported_pdfs_txt/', Colors.GREEN)}")
-    print(LINE_THIN)
-
-    custom_dir = input("輸入 PDF 資料夾路徑（直接按 Enter 掃描目前資料夾，q 返回）：").strip()
-    if custom_dir.lower() == "q":
-        return cached_vocab_entries
-
-    target_dir = custom_dir if custom_dir else BASE_DIR
-    if not os.path.isdir(target_dir):
-        print(f"  {c_text(f'❌ 找不到資料夾：{target_dir}', Colors.RED, Colors.BOLD)}")
-        return cached_vocab_entries
-
-    pdf_files = sorted([
-        os.path.join(target_dir, f)
-        for f in os.listdir(target_dir)
-        if f.lower().endswith(".pdf")
-    ])
-
-    if not pdf_files:
-        print(f"  {c_text('⚠️ 該資料夾內沒有找到任何 .pdf 檔案！', Colors.YELLOW)}")
-        return cached_vocab_entries
-
-    print(f"\n  找到 {c_text(str(len(pdf_files)), Colors.GREEN, Colors.BOLD)} 份 PDF 檔案：")
-    for idx, p in enumerate(pdf_files, 1):
-        print(f"    {idx}. {os.path.basename(p)}")
-
-    force_all = input("\n是否強制重新解析已匯入過的 PDF？(y 全部重匯 / Enter 僅匯入新檔)：").strip().lower() == "y"
-
-    import_log = load_import_log()
-
-    master_vocab = get_master_vocab(cached_vocab_entries) or []
-    vocab_seen = {(x["level"], x["eng_lower"]) for x in master_vocab}
-
-    choice_bank = load_jsonl_bank(CHOICE_BANK_FILE, DEFAULT_CHOICE_QUESTIONS)
-    choice_seen = {x["question"].strip() for x in choice_bank}
-
-    reading_bank = load_jsonl_bank(READING_BANK_FILE, DEFAULT_READING_PASSAGES)
-    reading_seen = {x["passage"][:80].strip() for x in reading_bank}
-
-    trans_bank = load_jsonl_bank(TRANSLATION_BANK_FILE, DEFAULT_TRANSLATION_QUESTIONS)
-    trans_seen = {x["chinese"].strip() for x in trans_bank}
-
-    total_new_vocab = 0
-    total_new_choice = 0
-    total_new_reading = 0
-    total_new_trans = 0
-    processed_count = 0
-
-    for pdf_path in pdf_files:
-        fname = os.path.basename(pdf_path)
-        source_tag = os.path.splitext(fname)[0]
-        fhash = compute_file_hash(pdf_path)
-
-        if not force_all and fname in import_log and import_log[fname] == fhash:
-            print(f"\n  {c_text('⏭️ 略過（已匯入）：', Colors.DIM)}{fname}")
-            continue
-
-        print(f"\n  {c_text('⏳ 正在解析並轉存文字檔：', Colors.YELLOW)}{c_text(fname, Colors.WHITE, Colors.BOLD)}")
-        parsed = parse_exam_pdf_into_banks(pdf_path, source_tag)
-
-        new_v = 0
-        for item in parsed["vocab"]:
-            key = (item["level"], item["eng_lower"])
-            if key not in vocab_seen:
-                vocab_seen.add(key)
-                master_vocab.append(item)
-                new_v += 1
-
-        new_c = 0
-        for item in parsed["choice"]:
-            key = item["question"].strip()
-            if key not in choice_seen:
-                choice_seen.add(key)
-                choice_bank.append(item)
-                new_c += 1
-
-        new_r = 0
-        for item in parsed["reading"]:
-            key = item["passage"][:80].strip()
-            if key not in reading_seen:
-                reading_seen.add(key)
-                reading_bank.append(item)
-                new_r += 1
-
-        new_t = 0
-        for item in parsed["translation"]:
-            key = item["chinese"].strip()
-            if key not in trans_seen:
-                trans_seen.add(key)
-                trans_bank.append(item)
-                new_t += 1
-
-        import_log[fname] = fhash
-        processed_count += 1
-        total_new Exception:
-        return {}
-
-
-def save_import_log(log_data):
-    with open(IMPORT_LOG_FILE, "w", encoding="utf-8") as f:
-        json.dump(log_data, f, ensure_ascii=False, indent=2)
-
-
-def extract_answer_key_map(full_text):
-    """
-    從考卷或詳解本文字中自動抓取標準答案對照表（如 '1. A 2. C' 或 '1~5: A B C D A' 或 '答案：(B)'）
-    """
-    ans_map = {}
-    for m in re.finditer(r'(?:^|[\s,，;；])(\d{1,2})\s*[.)．、:：]\s*[\(（]?\s*([A-D])\s*[\)）]?(?=$|[\s,，;；])', full_text):
-        q_num = int(m.group(1))
-        if 1 <= q_num <= 60:
-            ans_map[q_num] = m.group(2).upper()
-
-    for m in re.finditer(r'(\d{1,2})\s*[-~～]\s*(\d{1,2})\s*[:：]?\s*([A-D\s]{2,20})', full_text):
-        start_q = int(m.group(1))
-        end_q = int(m.group(2))
-        letters = re.findall(r'[A-D]', m.group(3))
-        if len(letters) == (end_q - start_q + 1):
-            for offset, lt in enumerate(letters):
-                ans_map[start_q + offset] = lt
-    return ans_map
-
-
-def parse_exam_pdf_into_banks(pdf_path, source_tag):
-    """
-    將單份學測／模考／單字 PDF 解析為：
-    1. 乾淨的純文字檔備份 (imported_pdfs_txt/<檔名>.txt)
-    2. 單字條目 (vocab_items)
-    3. 選擇題 (choice_items)
-    4. 閱讀測驗題組 (reading_items)
-    5. 中譯英題目 (trans_items)
-    """
-    os.makedirs(EXPORTED_TXT_DIR, exist_ok=True)
-    raw_lines_text = extract_text_from_pdf(pdf_path, preserve_newlines=True)
-    merged_text = extract_text_from_pdf(pdf_path, preserve_newlines=False)
-
-    txt_filename = os.path.splitext(os.path.basename(pdf_path))[0] + ".txt"
-    exported_txt_path = os.path.join(EXPORTED_TXT_DIR, txt_filename)
-    with open(exported_txt_path, "w", encoding="utf-8") as f:
-        f.write(f"# 來源檔案：{os.path.basename(pdf_path)}\n\n")
-        f.write(raw_lines_text)
-
-    vocab_items = []
-    level_texts = split_text_by_levels(merged_text)
-    if level_texts:
-        for lvl in sorted(level_texts.keys()):
-            vocab_items.extend(extract_entries_from_level_text(lvl, level_texts[lvl]))
-    elif len(re.findall(r'\[[^\]]+\]', merged_text)) >= 15:
-        vocab_items.extend(extract_entries_from_level_text(3, merged_text))
-
-    ans_map = extract_answer_key_map(raw_lines_text)
-
-    choice_items = []
-    q_pattern = re.compile(
-        r'(?:^|\n)\s*(\d{1,2})\s*[.)．、]\s*(.+?)\n'
-        r'\s*[\(（]A[\)）]\s*(.+?)\s*[\(（]B[\)）]\s*(.+?)\s*'
-        r'(?:\n\s*)?[\(（]C[\)）]\s*(.+?)\s*[\(（]D[\)）]\s*(.+?)(?=\n|$)',
-        re.DOTALL
-    )
-
-    for m in q_pattern.finditer(raw_lines_text):
-        q_num = int(m.group(1))
-        q_stem = re.sub(r'\s+', ' ', m.group(2)).strip()
-        opt_a = re.sub(r'\s+', ' ', m.group(3)).strip()
-        opt_b = re.sub(r'\s+', ' ', m.group(4)).strip()
-        opt_c = re.sub(r'\s+', ' ', m.group(5)).strip()
-        opt_d = re.sub(r'\s+', ' ', m.group(6)).strip()
-
-        if len(q_stem) < 8:
-            continue
-
-        tail_snippet = raw_lines_text[m.end():m.end() + 260]
-        local_ans_m = re.search(r'(?:答案|解答|Ans)\s*[:：]?\s*[\(（]?\s*([A-D])\s*[\)）]?', tail_snippet, re.IGNORECASE)
-        ans_letter = local_ans_m.group(1).upper() if local_ans_m else ans_map.get(q_num, "")
-
-        exp_m = re.search(r'(?:解析|詳解|說明)\s*[:：]\s*(.+?)(?=\n\s*\d{1,2}\s*[.)．、]|\n\s*[\(（]A[\)）]|$)', tail_snippet, re.DOTALL)
-        exp_text = re.sub(r'\s+', ' ', exp_m.group(1)).strip() if exp_m else f"來源：{source_tag} 第 {q_num} 題"
-        if not ans_letter:
-            ans_letter = "A"
-            exp_text += "（原檔未附標準答案，預設標記 A，可於 choice_bank.txt 調整）"
-
-        cat_label = "克漏字" if q_num >= 11 and q_num <= 20 else "詞彙題"
-        choice_items.append({
-            "category": f"{source_tag}｜{cat_label}",
-            "question": q_stem,
-            "options": {"A": opt_a, "B": opt_b, "C": opt_c, "D": opt_d},
-            "answer": ans_letter,
-            "explanation": exp_text
-        })
-
-    reading_items = []
-    passage_pattern = re.compile(
-        r'(?:第\s*\d+\s*至\s*\d+\s*題為題組|閱讀測驗[^\n]*)\s*\n'
-        r'([A-Za-z0-9\s,.;:\'\"()\-\—\–\n]{380,3500}?)'
-        r'(?=\n\s*\d{1,2}\s*[.)．、]\s*[A-Za-z])',
-        re.DOTALL
-    )
-    for idx_p, pm in enumerate(passage_pattern.finditer(raw_lines_text), 1):
-        passage_body = re.sub(r'\s+', ' ', pm.group(1)).strip()
-        if len(passage_body) < 350:
-            continue
-        after_passage = raw_lines_text[pm.end():pm.end() + 2500]
-        sub_qs = []
-        for sqm in q_pattern.finditer(after_passage):
-            sq_num = int(sqm.group(1))
-            sq_stem = re.sub(r'\s+', ' ', sqm.group(2)).strip()
-            sq_opts = {
-                "A": re.sub(r'\s+', ' ', sqm.group(3)).strip(),
-                "B": re.sub(r'\s+', ' ', sqm.group(4)).strip(),
-                "C": re.sub(r'\s+', ' ', sqm.group(5)).strip(),
-                "D": re.sub(r'\s+', ' ', sqm.group(6)).strip(),
-            }
-            sq_ans = ans_map.get(sq_num, "A")
-            sub_qs.append({
-                "question": sq_stem,
-                "options": sq_opts,
-                "answer": sq_ans,
-                "explanation": f"來源：{source_tag} 第 {sq_num} 題"
-            })
-            if len(sub_qs) >= 5:
-                break
-
-        if len(sub_qs) >= 2:
-            reading_items.append({
-                "title": f"{source_tag}｜閱讀題組 #{idx_p}",
-                "passage": passage_body,
-                "questions": sub_qs,
-                "vocab_notes": ""
-            })
-
-    trans_items = []
-    trans_sec = re.search(r'(?:中譯英|翻譯題)(.+?)(?=英文作文|第貳部分|寫作測驗|$)', raw_lines_text, re.DOTALL)
-    if trans_sec:
-        sec_text = trans_sec.group(1)
-        for tm in re.finditer(r'(?:^|\n)\s*[12]\s*[.)．、]\s*([^\n]{8,120}[\u4e00-\u9fff][^\n]{2,120})', sec_text):
-            chi_line = tm.group(1).strip()
-            after_t = sec_text[tm.end():tm.end() + 300]
-            ref_m = re.search(r'(?:參考答案|範文|解答|Ans)?\s*[:：]?\s*([A-Z][A-Za-z0-9\s,;:\'\"\-]{15,220}[.?!])', after_t)
-            if ref_m:
-                ref_en = re.sub(r'\s+', ' ', ref_m.group(1)).strip()
-                kws = list(dict.fromkeys(re.findall(r'\b[a-zA-Z]{5,}\b', ref_en)))[:6]
-                trans_items.append({
-                    "topic": f"{source_tag}｜中譯英",
-                    "chinese": chi_line,
-                    "reference": ref_en,
-                    "keywords": kws,
-                    "grammar_tip": f"來源：{source_tag}"
-                })
-
-    return {
-        "exported_txt": exported_txt_path,
-        "vocab": vocab_items,
-        "choice": choice_items,
-        "reading": reading_items,
-        "translation": trans_items
-    }
-
-
-def run_batch_pdf_import(cached_vocab_entries):
-    """主選單選項 5：一鍵批量掃描並匯入資料夾內所有學測英文 PDF"""
-    print(f"\n{LINE_THICK}")
-    print(f"  {c_text('📂 批量匯入所有學測英文 PDF 到文字檔', Colors.CYAN, Colors.BOLD)}")
-    print(LINE_THIN)
-    print(f"  預設掃描資料夾：{c_text(BASE_DIR, Colors.WHITE)}")
-    print(f"  純文字備份目錄：{c_text('imported_pdfs_txt/', Colors.GREEN)}")
-    print(LINE_THIN)
-
-    custom_dir = input("輸入 PDF 資料夾路徑（直接按 Enter 掃描目前資料夾，q 返回）：").strip()
-    if custom_dir.lower() == "q":
-        return cached_vocab_entries
-
-    target_dir = custom_dir if custom_dir else BASE_DIR
-    if not os.path.isdir(target_dir):
-        print(f"  {c_text(f'❌ 找不到資料夾：{target_dir}', Colors.RED, Colors.BOLD)}")
-        return cached_vocab_entries
-
-    pdf_files = sorted([
-        os.path.join(target_dir, f)
-        for f in os.listdir(target_dir)
-        if f.lower().endswith(".pdf")
-    ])
-
-    if not pdf_files:
-        print(f"  {c_text('⚠️ 該資料夾內沒有找到任何 .pdf 檔案！', Colors.YELLOW)}")
-        return cached_vocab_entries
-
-    print(f"\n  找到 {c_text(str(len(pdf_files)), Colors.GREEN, Colors.BOLD)} 份 PDF 檔案：")
-    for idx, p in enumerate(pdf_files, 1):
-        print(f"    {idx}. {os.path.basename(p)}")
-
-    force_all = input("\n是否強制重新解析已匯入過的 PDF？(y 全部重匯 / Enter 僅匯入新檔)：").strip().lower() == "y"
-
-    import_log = load_import_log()
-
-    master_vocab = get_master_vocab(cached_vocab_entries) or []
-    vocab_seen = {(x["level"], x["eng_lower"]) for x in master_vocab}
-
-    choice_bank = load_jsonl_bank(CHOICE_BANK_FILE, DEFAULT_CHOICE_QUESTIONS)
-    choice_seen = {x["question"].strip() for x in choice_bank}
-
-    reading_bank = load_jsonl_bank(READING_BANK_FILE, DEFAULT_READING_PASSAGES)
-    reading_seen = {x["passage"][:80].strip() for x in reading_bank}
-
-    trans_bank = load_jsonl_bank(TRANSLATION_BANK_FILE, DEFAULT_TRANSLATION_QUESTIONS)
-    trans_seen = {x["chinese"].strip() for x in trans_bank}
-
-    total_new_vocab = 0
-    total_new_choice = 0
-    total_new_reading = 0
-    total_new_trans = 0
-    processed_count = 0
-
-    for pdf_path in pdf_files:
-        fname = os.path.basename(pdf_path)
-        source_tag = os.path.splitext(fname)[0]
-        fhash = compute_file_hash(pdf_path)
-
-        if not force_all and fname in import_log and import_log[fname] == fhash:
-            print(f"\n  {c_text('⏭️ 略過（已匯入）：', Colors.DIM)}{fname}")
-            continue
-
-        print(f"\n  {c_text('⏳ 正在解析並轉存文字檔：', Colors.YELLOW)}{c_text(fname, Colors.WHITE, Colors.BOLD)}")
-        parsed = parse_exam_pdf_into_banks(pdf_path, source_tag)
-
-        new_v = 0
-        for item in parsed["vocab"]:
-            key = (item["level"], item["eng_lower"])
-            if key not in vocab_seen:
-                vocab_seen.add(key)
-                master_vocab.append(item)
-                new_v += 1
-
-        new_c = 0
-        for item in parsed["choice"]:
-            key = item["question"].strip()
-            if key not in choice_seen:
-                choice_seen.add(key)
-                choice_bank.append(item)
-                new_c += 1
-
-        new_r = 0
-        for item in parsed["reading"]:
-            key = item["passage"][:80].strip()
-            if key not in reading_seen:
-                reading_seen.add(key)
-                reading_bank.append(item)
-                new_r += 1
-
-        new_t = 0
-        for item in parsed["translation"]:
-            key = item["chinese"].strip()
-            if key not in trans_seen:
-                trans_seen.add(key)
-                trans_bank.append(item)
-                new_t += 1
-
-        import_log[fname] = fhash
-        processed_count += 1
-        total_new
-import os
-import random
-import re
-from collections import defaultdict
-from pypdf import PdfReader
-
-# 啟用 Windows / 手機 / VS Code 終端機 ANSI 色彩支援
-os.system("")
-
-APP_VERSION = "2.0.0"
-
-# 自動鎖定 1.py 所在的資料夾
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PDF_FILE = os.path.join(BASE_DIR, "大考中心詞彙表 Level 1-6.pdf")
-VOCAB_TXT_FILE = os.path.join(BASE_DIR, "vocab.txt")
-WRONG_WORDS_FILE = os.path.join(BASE_DIR, "wrong_words.txt")
-CUSTOM_WORDS_FILE = os.path.join(BASE_DIR, "custom_words.txt")
-
-# 三大題庫檔案路徑
-CHOICE_BANK_FILE = os.path.join(BASE_DIR, "choice_bank.txt")
-READING_BANK_FILE = os.path.join(BASE_DIR, "reading_bank.txt")
-TRANSLATION_BANK_FILE = os.path.join(BASE_DIR, "translation_bank.txt")
-
-# 批量匯入 PDF 紀錄與純文字備份目錄
-IMPORT_LOG_FILE = os.path.join(BASE_DIR, "imported_pdf_log.json")
-EXPORTED_TXT_DIR = os.path.join(BASE_DIR, "imported_pdfs_txt")
-
-REQUIRED_CORRECT_COUNT = 2  # 錯題本需累計答對幾次才移除
-
-
-class Colors:
-    """終端機 ANSI 顏色代碼"""
-    RESET = "\033[0m"
-    BOLD = "\033[1m"
-    DIM = "\033[2m"
-
-    RED = "\033[91m"
-    GREEN = "\033[92m"
-    YELLOW = "\033[93m"
-    BLUE = "\033[94m"
-    MAGENTA = "\033[95m"
-    CYAN = "\033[96m"
-    WHITE = "\033[97m"
-
-
-def c_text(text, *styles):
-    """為文字套用顏色與粗體樣式"""
-    return f"{''.join(styles)}{text}{Colors.RESET}"
-
-
-def format_menu_item(key, title, desc="", keywords=None, base_color=Colors.CYAN, kw_styles=(Colors.WHITE, Colors.BOLD)):
-    full_line = f"{key}. {title}（{desc}）" if desc else f"{key}. {title}"
-    kw_prefix = "".join(kw_styles)
-
-    if keywords:
-        sorted_kws = sorted(set(k for k in keywords if k), key=len, reverse=True)
-        for kw in sorted_kws:
-            full_line = full_line.replace(kw, f"{Colors.RESET}{kw_prefix}{kw}{Colors.RESET}{base_color}")
-
-    return f"  {base_color}{full_line}{Colors.RESET}"
-
-
-LINE_THICK = c_text("=" * 44, Colors.CYAN, Colors.BOLD)
-LINE_THIN = c_text("-" * 44, Colors.DIM)
-
-
-# ================= 通用 JSONL 題庫讀寫輔助 =================
-
-def load_jsonl_bank(filepath, default_items=None):
-    """讀取 JSONL 題庫檔；若檔案不存在且有預設題目，自動建立初始題庫"""
-    if not os.path.exists(filepath):
-        if default_items:
-            save_jsonl_bank(default_items, filepath)
-            return list(default_items)
-        return []
-    items = []
-    with open(filepath, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            try:
-                items.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return items
-
-
-def save_jsonl_bank(items, filepath):
-    """將題庫清單寫入 JSONL 檔案"""
-    with open(filepath, "w", encoding="utf-8") as f:
-        for item in items:
-            f.write(json.dumps(item, ensure_ascii=False) + "\n")
-
-
-# ================= PDF 解析與 vocab.txt 讀寫模組 =================
-
-def extract_text_from_pdf(pdf_path, preserve_newlines=False):
-    """
-    使用 pypdf 原生閱讀順序抽取每頁文字，清除純頁碼雜訊。
-    preserve_newlines=True 時保留換行結構（供考卷選擇／閱讀／翻譯解析使用）。
-    """
-    reader = PdfReader(pdf_path)
-    full_pages = []
-
-    for page in reader.pages:
-        raw = page.extract_text() or ""
-        cleaned_lines = []
-        for ln in raw.splitlines():
-            s = ln.strip()
-            if not s:
-                continue
-            if re.fullmatch(r'[-–—\s]*\d{1,3}[-–—\s]*', s):
-                continue
-            cleaned_lines.append(s)
-
-        if preserve_newlines:
-            full_pages.append("\n".join(cleaned_lines))
-        else:
-            merged = ""
-            for s in cleaned_lines:
-                if not merged:
-                    merged = s
-                    continue
-                if re.search(r'[\u4e00-\u9fff；;、,，\)）\]】]$', merged) and re.match(r'^[\u4e00-\u9fff]', s):
-                    merged += s
-                else:
-                    merged += " " + s
-            full_pages.append(merged)
-
-    return "\n".join(full_pages)
-
-
-def split_text_by_levels(raw_text):
-    """依據標題「大考中心字彙表 LEVEL X」切分為 6 個 Level"""
-    level_texts = {}
-    header_pattern = re.compile(r'大考中心字彙表\s*LEVEL\s*(\d+)\s*\([\d,]+\s*words\)')
-    matches = list(header_pattern.finditer(raw_text))
-
-    for idx, match in enumerate(matches):
-        level_num = int(match.group(1))
-        start_pos = match.end()
-        end_pos = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw_text)
-        level_texts[level_num] = raw_text[start_pos:end_pos]
-
-    return level_texts
-
-
-def clean_chinese_text(text):
-    text = re.sub(r'([\u4e00-\u9fff])\s+([\u4e00-\u9fff])', r'\1\2', text)
-    text = re.sub(r'([\u4e00-\u9fff])\s+([\u4e00-\u9fff])', r'\1\2', text)
-    text = re.sub(r'\s*\((\d+)\)\s*', r' (\1) ', text)
-    text = re.sub(r'\s*\b(n|v|vt|vi|adj|adv|prep|conj|pron|art|aux|int|a)\.\s*', r' \1. ', text, flags=re.IGNORECASE)
-    text = re.sub(r'\s+', ' ', text).strip()
-    return text
-
-
-def extract_entries_from_level_text(level_num, raw_level_text):
-    """以「英文單字 + [KK音標]」為錨點，精準切分出所有單字條目"""
-    clean_text = re.sub(r'\s+', ' ', raw_level_text).strip()
-
-    anchor_pattern = re.compile(
-        r'(?:^|(?<=[\u4e00-\u9fff；;、,，\)）\]】]))\s*'
-        r'([a-zA-Z][a-zA-Z0-9\s/().\'-]{0,38}?)\s*'
-        r'(\[[^\]]+\](?:\s*/\s*\[[^\]]+\])*)'
-    )
-
-    anchors = list(anchor_pattern.finditer(clean_text))
-    entries = []
-
-    for i, m in enumerate(anchors):
-        eng_raw = m.group(1).strip()
-        kk_raw = m.group(2).strip()
-        chi_start = m.end()
-        chi_end = anchors[i + 1].start() if i + 1 < len(anchors) else len(clean_text)
-        chi_raw = clean_chinese_text(clean_text[chi_start:chi_end])
-
-        if eng_raw.count('(') > eng_raw.count(')'):
-            eng_raw = eng_raw.split('(')[-1].strip()
-        eng_tail = re.search(r'([a-zA-Z][a-zA-Z0-9\s/().\'-]*)$', eng_raw)
-        if not eng_tail:
-            continue
-        eng_raw = re.sub(r'\s+', ' ', eng_tail.group(1)).strip()
-
-        if re.fullmatch(r'(?:n|v|vt|vi|adj|adv|prep|conj|pron|art|aux|int|a)\.?', eng_raw, re.IGNORECASE):
-            continue
-
-        if not chi_raw or not re.search(r'[\u4e00-\u9fff]', chi_raw):
-            continue
-
-        kk_clean = re.sub(r'\s+', ' ', kk_raw).strip()
-
-        entries.append({
-            "level": level_num,
-            "display": eng_raw,
-            "kk": kk_clean,
-            "chi": chi_raw,
-            "eng_lower": eng_raw.lower()
-        })
-
-    return entries
-
-
-def save_vocab_to_txt(entries, filepath=VOCAB_TXT_FILE):
-    """匯出乾淨的 UTF-8 純文字檔 vocab.txt"""
-    with open(filepath, "w", encoding="utf-8") as f:
-        f.write("# 大考中心學測單字庫 Level 1-6（UTF-8 編碼，完整保留 KK 音標）\n")
-        f.write("# 格式：Level | 英文 | KK音標 | 中文釋義\n")
-        for item in entries:
-            lvl = item["level"]
-            eng = item["display"].replace("|", "/")
-            kk = item["kk"].replace("|", "/")
-            chi = item["chi"].replace("|", "；")
-            f.write(f"L{lvl} | {eng} | {kk} | {chi}\n")
-
-
-def load_vocab_from_txt(filepath=VOCAB_TXT_FILE):
-    """從 vocab.txt 秒速載入字庫"""
-    if not os.path.exists(filepath):
-        return None
-    entries = []
-    with open(filepath, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            parts = [p.strip() for p in line.split("|")]
-            if len(parts) < 4:
-                continue
-            lvl_str = parts[0].upper().lstrip("L")
-            lvl = int(lvl_str) if lvl_str.isdigit() else lvl_str
-            eng_raw = parts[1]
-            kk_raw = parts[2]
-            chi_raw = " | ".join(parts[3:])
-
-            if eng_raw.lower() == "complaint" and len(chi_raw) <= 5:
-                return None
-
-            if eng_raw and chi_raw:
-                entries.append({
-                    "level": lvl,
-                    "display": eng_raw,
-                    "kk": kk_raw,
-                    "chi": chi_raw,
-                    "eng_lower": eng_raw.lower()
-                })
-    return entries if entries else None
-
-
-def get_master_vocab(cached_entries, force_rebuild_from_pdf=False):
-    if cached_entries is not None and not force_rebuild_from_pdf:
-        return cached_entries
-
-    if not force_rebuild_from_pdf:
-        txt_entries = load_vocab_from_txt(VOCAB_TXT_FILE)
-        if txt_entries:
-            return txt_entries
-
-    target_pdf = PDF_FILE
-    if not os.path.exists(target_pdf):
-        pdfs = [f for f in os.listdir(BASE_DIR) if f.lower().endswith(".pdf")]
-        if pdfs:
-            target_pdf = os.path.join(BASE_DIR, pdfs[0])
-            print(f"\n{c_text(f'自動偵測到 PDF 檔案：{pdfs[0]}', Colors.CYAN)}")
-        else:
-            print(f"\n{c_text(f'❌ 在 {BASE_DIR} 找不到 PDF 或 vocab.txt，請確認檔案位置。', Colors.RED, Colors.BOLD)}")
-            return None
-
-    print(f"\n{c_text('正在解析 PDF 並更新字庫 vocab.txt（請稍候）...', Colors.YELLOW)}")
-    raw_text = extract_text_from_pdf(target_pdf)
-    level_texts = split_text_by_levels(raw_text)
-
-    all_entries = []
-    if level_texts:
-        for lvl in sorted(level_texts.keys()):
-            all_entries.extend(extract_entries_from_level_text(lvl, level_texts[lvl]))
-    else:
-        all_entries.extend(extract_entries_from_level_text(3, raw_text))
-
-    if all_entries:
-        save_vocab_to_txt(all_entries, VOCAB_TXT_FILE)
-        print(f"{c_text(f'✅ 已成功匯出 {len(all_entries)} 個單字（含 KK 音標）至 vocab.txt！', Colors.GREEN, Colors.BOLD)}")
-    else:
-        print(f"{c_text('⚠️ PDF 未解析出任何單字，請檢查 PDF 內容格式。', Colors.RED)}")
-
-    return all_entries
-
-
-# ================= 批量匯入所有學測 PDF 到文字檔與四大題庫 =================
-
-def compute_file_hash(filepath):
-    """計算檔案 MD5，避免重複匯入相同內容的 PDF"""
-    h = hashlib.md5()
-    with open(filepath, "rb") as f:
-        for chunk in iter(lambda: f.read(8192), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def load_import_log():
-    if not os.path.exists(IMPORT_LOG_FILE):
-        return {}
-    try:
-        with open(IMPORT_LOG_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def save_import_log(log_data):
-    with open(IMPORT_LOG_FILE, "w", encoding="utf-8") as f:
-        json.dump(log_data, f, ensure_ascii=False, indent=2)
-
-
-def extract_answer_key_map(full_text):
-    """
-    從考卷或詳解本文字中自動抓取標準答案對照表（如 '1. A 2. C' 或 '1~5: A B C D A' 或 '答案：(B)'）
-    """
-    ans_map = {}
-    for m in re.finditer(r'(?:^|[\s,，;；])(\d{1,2})\s*[.)．、:：]\s*[\(（]?\s*([A-D])\s*[\)）]?(?=$|[\s,，;；])', full_text):
-        q_num = int(m.group(1))
-        if 1 <= q_num <= 60:
-            ans_map[q_num] = m.group(2).upper()
-
-    for m in re.finditer(r'(\d{1,2})\s*[-~～]\s*(\d{1,2})\s*[:：]?\s*([A-D\s]{2,20})', full_text):
-        start_q = int(m.group(1))
-        end_q = int(m.group(2))
-        letters = re.findall(r'[A-D]', m.group(3))
-        if len(letters) == (end_q - start_q + 1):
-            for offset, lt in enumerate(letters):
-                ans_map[start_q + offset] = lt
-    return ans_map
-
-
-def parse_exam_pdf_into_banks(pdf_path, source_tag):
-    """
-    將單份學測／模考／單字 PDF 解析為：
-    1. 乾淨的純文字檔備份 (imported_pdfs_txt/<檔名>.txt)
-    2. 單字條目 (vocab_items)
-    3. 選擇題 (choice_items)
-    4. 閱讀測驗題組 (reading_items)
-    5. 中譯英題目 (trans_items)
-    """
-    os.makedirs(EXPORTED_TXT_DIR, exist_ok=True)
-    raw_lines_text = extract_text_from_pdf(pdf_path, preserve_newlines=True)
-    merged_text = extract_text_from_pdf(pdf_path, preserve_newlines=False)
-
-    txt_filename = os.path.splitext(os.path.basename(pdf_path))[0] + ".txt"
-    exported_txt_path = os.path.join(EXPORTED_TXT_DIR, txt_filename)
-    with open(exported_txt_path, "w", encoding="utf-8") as f:
-        f.write(f"# 來源檔案：{os.path.basename(pdf_path)}\n\n")
-        f.write(raw_lines_text)
-
-    vocab_items = []
-    level_texts = split_text_by_levels(merged_text)
-    if level_texts:
-        for lvl in sorted(level_texts.keys()):
-            vocab_items.extend(extract_entries_from_level_text(lvl, level_texts[lvl]))
-    elif len(re.findall(r'\[[^\]]+\]', merged_text)) >= 15:
-        vocab_items.extend(extract_entries_from_level_text(3, merged_text))
-
-    ans_map = extract_answer_key_map(raw_lines_text)
-
-    choice_items = []
-    q_pattern = re.compile(
-        r'(?:^|\n)\s*(\d{1,2})\s*[.)．、]\s*(.+?)\n'
-        r'\s*[\(（]A[\)）]\s*(.+?)\s*[\(（]B[\)）]\s*(.+?)\s*'
-        r'(?:\n\s*)?[\(（]C[\)）]\s*(.+?)\s*[\(（]D[\)）]\s*(.+?)(?=\n|$)',
-        re.DOTALL
-    )
-
-    for m in q_pattern.finditer(raw_lines_text):
-        q_num = int(m.group(1))
-        q_stem = re.sub(r'\s+', ' ', m.group(2)).strip()
-        opt_a = re.sub(r'\s+', ' ', m.group(3)).strip()
-        opt_b = re.sub(r'\s+', ' ', m.group(4)).strip()
-        opt_c = re.sub(r'\s+', ' ', m.group(5)).strip()
-        opt_d = re.sub(r'\s+', ' ', m.group(6)).strip()
-
-        if len(q_stem) < 8:
-            continue
-
-        tail_snippet = raw_lines_text[m.end():m.end() + 260]
-        local_ans_m = re.search(r'(?:答案|解答|Ans)\s*[:：]?\s*[\(（]?\s*([A-D])\s*[\)）]?', tail_snippet, re.IGNORECASE)
-        ans_letter = local_ans_m.group(1).upper() if local_ans_m else ans_map.get(q_num, "")
-
-        exp_m = re.search(r'(?:解析|詳解|說明)\s*[:：]\s*(.+?)(?=\n\s*\d{1,2}\s*[.)．、]|\n\s*[\(（]A[\)）]|$)', tail_snippet, re.DOTALL)
-        exp_text = re.sub(r'\s+', ' ', exp_m.group(1)).strip() if exp_m else f"來源：{source_tag} 第 {q_num} 題"
-        if not ans_letter:
-            ans_letter = "A"
-            exp_text += "（原檔未附標準答案，預設標記 A，可於 choice_bank.txt 調整）"
-
-        cat_label = "克漏字" if q_num >= 11 and q_num <= 20 else "詞彙題"
-        choice_items.append({
-            "category": f"{source_tag}｜{cat_label}",
-            "question": q_stem,
-            "options": {"A": opt_a, "B": opt_b, "C": opt_c, "D": opt_d},
-            "answer": ans_letter,
-            "explanation": exp_text
-        })
-
-    reading_items = []
-    passage_pattern = re.compile(
-        r'(?:第\s*\d+\s*至\s*\d+\s*題為題組|閱讀測驗[^\n]*)\s*\n'
-        r'([A-Za-z0-9\s,.;:\'\"()\-\—\–\n]{380,3500}?)'
-        r'(?=\n\s*\d{1,2}\s*[.)．、]\s*[A-Za-z])',
-        re.DOTALL
-    )
-    for idx_p, pm in enumerate(passage_pattern.finditer(raw_lines_text), 1):
-        passage_body = re.sub(r'\s+', ' ', pm.group(1)).strip()
-        if len(passage_body) < 350:
-            continue
-        after_passage = raw_lines_text[pm.end():pm.end() + 2500]
-        sub_qs = []
-        for sqm in q_pattern.finditer(after_passage):
-            sq_num = int(sqm.group(1))
-            sq_stem = re.sub(r'\s+', ' ', sqm.group(2)).strip()
-            sq_opts = {
-                "A": re.sub(r'\s+', ' ', sqm.group(3)).strip(),
-                "B": re.sub(r'\s+', ' ', sqm.group(4)).strip(),
-                "C": re.sub(r'\s+', ' ', sqm.group(5)).strip(),
-                "D": re.sub(r'\s+', ' ', sqm.group(6)).strip(),
-            }
-            sq_ans = ans_map.get(sq_num, "A")
-            sub_qs.append({
-                "question": sq_stem,
-                "options": sq_opts,
-                "answer": sq_ans,
-                "explanation": f"來源：{source_tag} 第 {sq_num} 題"
-            })
-            if len(sub_qs) >= 5:
-                break
-
-        if len(sub_qs) >= 2:
-            reading_items.append({
-                "title": f"{source_tag}｜閱讀題組 #{idx_p}",
-                "passage": passage_body,
-                "questions": sub_qs,
-                "vocab_notes": ""
-            })
-
-    trans_items = []
-    trans_sec = re.search(r'(?:中譯英|翻譯題)(.+?)(?=英文作文|第貳部分|寫作測驗|$)', raw_lines_text, re.DOTALL)
-    if trans_sec:
-        sec_text = trans_sec.group(1)
-        for tm in re.finditer(r'(?:^|\n)\s*[12]\s*[.)．、]\s*([^\n]{8,120}[\u4e00-\u9fff][^\n]{2,120})', sec_text):
-            chi_line = tm.group(1).strip()
-            after_t = sec_text[tm.end():tm.end() + 300]
-            ref_m = re.search(r'(?:參考答案|範文|解答|Ans)?\s*[:：]?\s*([A-Z][A-Za-z0-9\s,;:\'\"\-]{15,220}[.?!])', after_t)
-            if ref_m:
-                ref_en = re.sub(r'\s+', ' ', ref_m.group(1)).strip()
-                kws = list(dict.fromkeys(re.findall(r'\b[a-zA-Z]{5,}\b', ref_en)))[:6]
-                trans_items.append({
-                    "topic": f"{source_tag}｜中譯英",
-                    "chinese": chi_line,
-                    "reference": ref_en,
-                    "keywords": kws,
-                    "grammar_tip": f"來源：{source_tag}"
-                })
-
-    return {
-        "exported_txt": exported_txt_path,
-        "vocab": vocab_items,
-        "choice": choice_items,
-        "reading": reading_items,
-        "translation": trans_items
-    }
-
-
-def run_batch_pdf_import(cached_vocab_entries):
-    """主選單選項 5：一鍵批量掃描並匯入資料夾內所有學測英文 PDF"""
-    print(f"\n{LINE_THICK}")
-    print(f"  {c_text('📂 批量匯入所有學測英文 PDF 到文字檔', Colors.CYAN, Colors.BOLD)}")
-    print(LINE_THIN)
-    print(f"  預設掃描資料夾：{c_text(BASE_DIR, Colors.WHITE)}")
-    print(f"  純文字備份目錄：{c_text('imported_pdfs_txt/', Colors.GREEN)}")
-    print(LINE_THIN)
-
-    custom_dir = input("輸入 PDF 資料夾路徑（直接按 Enter 掃描目前資料夾，q 返回）：").strip()
-    if custom_dir.lower() == "q":
-        return cached_vocab_entries
-
-    target_dir = custom_dir if custom_dir else BASE_DIR
-    if not os.path.isdir(target_dir):
-        print(f"  {c_text(f'❌ 找不到資料夾：{target_dir}', Colors.RED, Colors.BOLD)}")
-        return cached_vocab_entries
-
-    pdf_files = sorted([
-        os.path.join(target_dir, f)
-        for f in os.listdir(target_dir)
-        if f.lower().endswith(".pdf")
-    ])
-
-    if not pdf_files:
-        print(f"  {c_text('⚠️ 該資料夾內沒有找到任何 .pdf 檔案！', Colors.YELLOW)}")
-        return cached_vocab_entries
-
-    print(f"\n  找到 {c_text(str(len(pdf_files)), Colors.GREEN, Colors.BOLD)} 份 PDF 檔案：")
-    for idx, p in enumerate(pdf_files, 1):
-        print(f"    {idx}. {os.path.basename(p)}")
-
-    force_all = input("\n是否強制重新解析已匯入過的 PDF？(y 全部重匯 / Enter 僅匯入新檔)：").strip().lower() == "y"
-
-    import_log = load_import_log()
-
-    master_vocab = get_master_vocab(cached_vocab_entries) or []
-    vocab_seen = {(x["level"], x["eng_lower"]) for x in master_vocab}
-
-    choice_bank = load_jsonl_bank(CHOICE_BANK_FILE, DEFAULT_CHOICE_QUESTIONS)
-    choice_seen = {x["question"].strip() for x in choice_bank}
-
-    reading_bank = load_jsonl_bank(READING_BANK_FILE, DEFAULT_READING_PASSAGES)
-    reading_seen = {x["passage"][:80].strip() for x in reading_bank}
-
-    trans_bank = load_jsonl_bank(TRANSLATION_BANK_FILE, DEFAULT_TRANSLATION_QUESTIONS)
-    trans_seen = {x["chinese"].strip() for x in trans_bank}
-
-    total_new_vocab = 0
-    total_new_choice = 0
-    total_new_reading = 0
-    total_new_trans = 0
-    processed_count = 0
-
-    for pdf_path in pdf_files:
-        fname = os.path.basename(pdf_path)
-        source_tag = os.path.splitext(fname)[0]
-        fhash = compute_file_hash(pdf_path)
-
-        if not force_all and fname in import_log and import_log[fname] == fhash:
-            print(f"\n  {c_text('⏭️ 略過（已匯入）：', Colors.DIM)}{fname}")
-            continue
-
-        print(f"\n  {c_text('⏳ 正在解析並轉存文字檔：', Colors.YELLOW)}{c_text(fname, Colors.WHITE, Colors.BOLD)}")
-        parsed = parse_exam_pdf_into_banks(pdf_path, source_tag)
-
-        new_v = 0
-        for item in parsed["vocab"]:
-            key = (item["level"], item["eng_lower"])
-            if key not in vocab_seen:
-                vocab_seen.add(key)
-                master_vocab.append(item)
-                new_v += 1
-
-        new_c = 0
-        for item in parsed["choice"]:
-            key = item["question"].strip()
-            if key not in choice_seen:
-                choice_seen.add(key)
-                choice_bank.append(item)
-                new_c += 1
-
-        new_r = 0
-        for item in parsed["reading"]:
-            key = item["passage"][:80].strip()
-            if key not in reading_seen:
-                reading_seen.add(key)
-                reading_bank.append(item)
-                new_r += 1
-
-        new_t = 0
-        for item in parsed["translation"]:
-            key = item["chinese"].strip()
-            if key not in trans_seen:
-                trans_seen.add(key)
-                trans_bank.append(item)
-                new_t += 1
-
-        import_log[fname] = fhash
-        processed_count += 1
-        total_newog(log_data):
-    with open(IMPORT_LOG_FILE, "w", encoding="utf-8") as f:
-        json.dump(log_data, f, ensure_ascii=False, indent=2)
-
-
-def extract_answer_key_map(full_text):
-    """
-    從考卷或詳解本文字中自動抓取標準答案對照表（如 '1. A 2. C' 或 '1~5: A B C D A' 或 '答案：(B)'）
-    """
-    ans_map = {}
-    # 格式 1: 1. (A) / 1. A / 01. B / 1) C
-    for m in re.finditer(r'(?:^|[\s,，;；])(\d{1,2})\s*[.)．、:：]\s*[\(（]?\s*([A-D])\s*[\)）]?(?=$|[\s,，;；])', full_text):
-        q_num = int(m.group(1))
-        if 1 <= q_num <= 60:
-            ans_map[q_num] = m.group(2).upper()
-
-    # 格式 2: 連續答案列（如 1-5 ABCDA 或 1~5: A B C D A）
-    for m in re.finditer(r'(\d{1,2})\s*[-~～]\s*(\d{1,2})\s*[:：]?\s*([A-D\s]{2,20})', full_text):
-        start_q = int(m.group(1))
-        end_q = int(m.group(2))
-        letters = re.findall(r'[A-D]', m.group(3))
-        if len(letters) == (end_q - start_q + 1):
-            for offset, lt in enumerate(letters):
-                ans_map[start_q + offset] = lt
-    return ans_map
-
-
-def parse_exam_pdf_into_banks(pdf_path, source_tag):
-    """
-    將單份學測／模考／單字 PDF 解析為：
-    1. 乾淨的純文字檔備份 (imported_pdfs_txt/<檔名>.txt)
-    2. 單字條目 (vocab_items)
-    3. 選擇題 (choice_items)
-    4. 閱讀測驗題組 (reading_items)
-    5. 中譯英題目 (trans_items)
-    """
-    os.makedirs(EXPORTED_TXT_DIR, exist_ok=True)
-    raw_lines_text = extract_text_from_pdf(pdf_path, preserve_newlines=True)
-    merged_text = extract_text_from_pdf(pdf_path, preserve_newlines=False)
-
-    # 1. 匯出乾淨 UTF-8 純文字檔（完整保留 KK 音標與題目）
-    txt_filename = os.path.splitext(os.path.basename(pdf_path))[0] + ".txt"
-    exported_txt_path = os.path.join(EXPORTED_TXT_DIR, txt_filename)
-    with open(exported_txt_path, "w", encoding="utf-8") as f:
-        f.write(f"# 來源檔案：{os.path.basename(pdf_path)}\n\n")
-        f.write(raw_lines_text)
-
-    # 2. 偵測是否包含 KK 音標字彙表
-    vocab_items = []
-    level_texts = split_text_by_levels(merged_text)
-    if level_texts:
-        for lvl in sorted(level_texts.keys()):
-            vocab_items.extend(extract_entries_from_level_text(lvl, level_texts[lvl]))
-    elif len(re.findall(r'\[[^\]]+\]', merged_text)) >= 15:
-        vocab_items.extend(extract_entries_from_level_text(3, merged_text))
-
-    # 3. 抓取全卷答案對照表
-    ans_map = extract_answer_key_map(raw_lines_text)
-
-    # 4. 解析四選一選擇題（含題幹、選項 (A)(B)(C)(D) 與就近解析）
-    choice_items = []
-    q_pattern = re.compile(
-        r'(?:^|\n)\s*(\d{1,2})\s*[.)．、]\s*(.+?)\n'
-        r'\s*[\(（]A[\)）]\s*(.+?)\s*[\(（]B[\)）]\s*(.+?)\s*'
-        r'(?:\n\s*)?[\(（]C[\)）]\s*(.+?)\s*[\(（]D[\)）]\s*(.+?)(?=\n|$)',
-        re.DOTALL
-    )
-
-    matched_q_nums = set()
-    for m in q_pattern.finditer(raw_lines_text):
-        q_num = int(m.group(1))
-        q_stem = re.sub(r'\s+', ' ', m.group(2)).strip()
-        opt_a = re.sub(r'\s+', ' ', m.group(3)).strip()
-        opt_b = re.sub(r'\s+', ' ', m.group(4)).strip()
-        opt_c = re.sub(r'\s+', ' ', m.group(5)).strip()
-        opt_d = re.sub(r'\s+', ' ', m.group(6)).strip()
-
-        if len(q_stem) < 8:
-            continue
-
-        # 往後搜尋 250 字元內是否有「答案：(X)」或「解析：...」
-        tail_snippet = raw_lines_text[m.end():m.end() + 260]
-        local_ans_m = re.search(r'(?:答案|解答|Ans)\s*[:：]?\s*[\(（]?\s*([A-D])\s*[\)）]?', tail_snippet, re.IGNORECASE)
-        ans_letter = local_ans_m.group(1).upper() if local_ans_m else ans_map.get(q_num, "")
-
-        exp_m = re.search(r'(?:解析|詳解|說明)\s*[:：]\s*(.+?)(?=\n\s*\d{1,2}\s*[.)．、]|\n\s*[\(（]A[\)）]|$)', tail_snippet, re.DOTALL)
-        exp_text = re.sub(r'\s+', ' ', exp_m.group(1)).strip() if exp_m else f"來源：{source_tag} 第 {q_num} 題"
-        if not ans_letter:
-            ans_letter = "A"
-            exp_text += "（原檔未附標準答案，預設標記 A，可於 choice_bank.txt 調整）"
-
-        cat_label = "克漏字" if q_num >= 11 and q_num <= 20 else "詞彙題"
-        choice_items.append({
-            "category": f"{source_tag}｜{cat_label}",
-            "question": q_stem,
-            "options": {"A": opt_a, "B": opt_b, "C": opt_c, "D": opt_d},
-            "answer": ans_letter,
-            "explanation": exp_text
-        })
-        matched_q_nums.add(q_num)
-
-    # 5. 解析閱讀測驗短文＋題組（偵測連續英文段落 >= 450 字元且後方緊跟多題四選一）
-    reading_items = []
-    passage_pattern = re.compile(
-        r'(?:第\s*\d+\s*至\s*\d+\s*題為題組|閱讀測驗[^\n]*)\s*\n'
-        r'([A-Za-z0-9\s,.;:\'\"()\-\—\–\n]{380,3500}?)'
-        r'(?=\n\s*\d{1,2}\s*[.)．、]\s*[A-Za-z])',
-        re.DOTALL
-    )
-    for idx_p, pm in enumerate(passage_pattern.finditer(raw_lines_text), 1):
-        passage_body = re.sub(r'\s+', ' ', pm.group(1)).strip()
-        if len(passage_body) < 350:
-            continue
-        after_passage = raw_lines_text[pm.end():pm.end() + 2500]
-        sub_qs = []
-        for sqm in q_pattern.finditer(after_passage):
-            sq_num = int(sqm.group(1))
-            sq_stem = re.sub(r'\s+', ' ', sqm.group(2)).strip()
-            sq_opts = {
-                "A": re.sub(r'\s+', ' ', sqm.group(3)).strip(),
-                "B": re.sub(r'\s+', ' ', sqm.group(4)).strip(),
-                "C": re.sub(r'\s+', ' ', sqm.group(5)).strip(),
-                "D": re.sub(r'\s+', ' ', sqm.group(6)).strip(),
-            }
-            sq_ans = ans_map.get(sq_num, "A")
-            sub_qs.append({
-                "question": sq_stem,
-                "options": sq_opts,
-                "answer": sq_ans,
-                "explanation": f"來源：{source_tag} 第 {sq_num} 題"
-            })
-            if len(sub_qs) >= 5:
-                break
-
-        if len(sub_qs) >= 2:
-            reading_items.append({
-                "title": f"{source_tag}｜閱讀題組 #{idx_p}",
-                "passage": passage_body,
-                "questions": sub_qs,
-                "vocab_notes": ""
-            })
-
-    # 6. 解析中譯英題目（偵測「中譯英」區塊中的中文句與參考英文句子）
-    trans_items = []
-    trans_sec = re.search(r'(?:中譯英|翻譯題)(.+?)(?=英文作文|第貳部分|寫作測驗|$)', raw_lines_text, re.DOTALL)
-    if trans_sec:
-        sec_text = trans_sec.group(1)
-        # 尋找「1. 中文句子」以及下方可能出現的「參考答案 / 範文：英文句子」
-        for tm in re.finditer(r'(?:^|\n)\s*[12]\s*[.)．、]\s*([^\n]{8,120}[\u4e00-\u9fff][^\n]{2,120})', sec_text):
-            chi_line = tm.group(1).strip()
-            after_t = sec_text[tm.end():tm.end() + 300]
-            ref_m = re.search(r'(?:參考答案|範文|解答|Ans)?\s*[:：]?\s*([A-Z][A-Za-z0-9\s,;:\'\"\-]{15,220}[.?!])', after_t)
-            if ref_m:
-                ref_en = re.sub(r'\s+', ' ', ref_m.group(1)).strip()
-                # 自動萃取長度 >= 5 的實詞作為檢測關鍵字
-                kws = list(dict.fromkeys(re.findall(r'\b[a-zA-Z]{5,}\b', ref_en)))[:6]
-                trans_items.append({
-                    "topic": f"{source_tag}｜中譯英",
-                    "chinese": chi_line,
-                    "reference": ref_en,
-                    "keywords": kws,
-                    "grammar_tip": f"來源：{source_tag}"
-                })
-
-    return {
-        "exported_txt": exported_txt_path,
-        "vocab": vocab_items,
-        "choice": choice_items,
-        "reading": reading_items,
-        "translation": trans_items
-    }
-
-
-def run_batch_pdf_import(cached_vocab_entries):
-    """主選單選項 5：一鍵批量掃描並匯入資料夾內所有學測英文 PDF"""
-    print(f"\n{LINE_THICK}")
-    print(f"  {c_text('📂 批量匯入所有學測英文 PDF 到文字檔', Colors.CYAN, Colors.BOLD)}")
-    print(LINE_THIN)
-    print(f"  預設掃描資料夾：{c_text(BASE_DIR, Colors.WHITE)}")
-    print(f"  純文字備份目錄：{c_text('imported_pdfs_txt/', Colors.GREEN)}")
-    print(LINE_THIN)
-
-    custom_dir = input("輸入 PDF 資料夾路徑（直接按 Enter 掃描目前資料夾，q 返回）：").strip()
-    if custom_dir.lower() == "q":
-        return cached_vocab_entries
-
-    target_dir = custom_dir if custom_dir else BASE_DIR
-    if not os.path.isdir(target_dir):
-        print(f"  {c_text(f'❌ 找不到資料夾：{target_dir}', Colors.RED, Colors.BOLD)}")
-        return cached_vocab_entries
-
-    pdf_files = sorted([
-        os.path.join(target_dir, f)
-        for f in os.listdir(target_dir)
-        if f.lower().endswith(".pdf")
-    ])
-
-    if not pdf_files:
-        print(f"  {c_text('⚠️ 該資料夾內沒有找到任何 .pdf 檔案！', Colors.YELLOW)}")
-        return cached_vocab_entries
-
-    print(f"\n  找到 {c_text(str(len(pdf_files)), Colors.GREEN, Colors.BOLD)} 份 PDF 檔案：")
-    for idx, p in enumerate(pdf_files, 1):
-        print(f"    {idx}. {os.path.basename(p)}")
-
-    force_all = input("\n是否強制重新解析已匯入過的 PDF？(y 全部重匯 / Enter 僅匯入新檔)：").strip().lower() == "y"
-
-    import_log = load_import_log()
-
-    # 載入既有四大題庫以便去重合併
-    master_vocab = get_master_vocab(cached_vocab_entries) or []
-    vocab_seen = {(x["level"], x["eng_lower"]) for x in master_vocab}
-
-    choice_bank = load_jsonl_bank(CHOICE_BANK_FILE, DEFAULT_CHOICE_QUESTIONS)
-    choice_seen = {x["question"].strip() for x in choice_bank}
-
-    reading_bank = load_jsonl_bank(READING_BANK_FILE, DEFAULT_READING_PASSAGES)
-    reading_seen = {x["passage"][:80].strip() for x in reading_bank}
-
-    trans_bank = load_jsonl_bank(TRANSLATION_BANK_FILE, DEFAULT_TRANSLATION_QUESTIONS)
-    trans_seen = {x["chinese"].strip() for x in trans_bank}
-
-    total_new_vocab = 0
-    total_new_choice = 0
-    total_new_reading = 0
-    total_new_trans = 0
-    processed_count = 0
-
-    for pdf_path in pdf_files:
-        fname = os.path.basename(pdf_path)
-        source_tag = os.path.splitext(fname)[0]
-        fhash = compute_file_hash(pdf_path)
-
-        if not force_all and fname in import_log and import_log[fname] == fhash:
-            print(f"\n  {c_text('⏭️ 略過（已匯入）：', Colors.DIM)}{fname}")
-            continue
-
-        print(f"\n  {c_text('⏳ 正在解析並轉存文字檔：', Colors.YELLOW)}{c_text(fname, Colors.WHITE, Colors.BOLD)}")
-        parsed = parse_exam_pdf_into_banks(pdf_path, source_tag)
-
-        new_v = 0
-        for item in parsed["vocab"]:
-            key = (item["level"], item["eng_lower"])
-            if key not in vocab_seen:
-                vocab_seen.add(key)
-                master_vocab.append(item)
-                new_v += 1
-
-        new_c = 0
-        for item in parsed["choice"]:
-            key = item["question"].strip()
-            if key not in choice_seen:
-                choice_seen.add(key)
-                choice_bank.append(item)
-                new_c += 1
-
-        new_r = 0
-        for item in parsed["reading"]:
-            key = iteog(log_data):
-    with open(IMPORT_LOG_FILE, "w", encoding="utf-8") as f:
-        json.dump(log_data, f, ensure_ascii=False, indent=2)
-
-
-def extract_answer_key_map(full_text):
-    """
-    從考卷或詳解本文字中自動抓取標準答案對照表（如 '1. A 2. C' 或 '1~5: A B C D A' 或 '答案：(B)'）
-    """
-    ans_map = {}
-    # 格式 1: 1. (A) / 1. A / 01. B / 1) C
-    for m in re.finditer(r'(?:^|[\s,，;；])(\d{1,2})\s*[.)．、:：]\s*[\(（]?\s*([A-D])\s*[\)）]?(?=$|[\s,，;；])', full_text):
-        q_num = int(m.group(1))
-        if 1 <= q_num <= 60:
-            ans_map[q_num] = m.group(2).upper()
-
-    # 格式 2: 連續答案列（如 1-5 ABCDA 或 1~5: A B C D A）
-    for m in re.finditer(r'(\d{1,2})\s*[-~～]\s*(\d{1,2})\s*[:：]?\s*([A-D\s]{2,20})', full_text):
-        start_q = int(m.group(1))
-        end_q = int(m.group(2))
-        letters = re.findall(r'[A-D]', m.group(3))
-        if len(letters) == (end_q - start_q + 1):
-            for offset, lt in enumerate(letters):
-                ans_map[start_q + offset] = lt
-    return ans_map
-
-
-def parse_exam_pdf_into_banks(pdf_path, source_tag):
-    """
-    將單份學測／模考／單字 PDF 解析為：
-    1. 乾淨的純文字檔備份 (imported_pdfs_txt/<檔名>.txt)
-    2. 單字條目 (vocab_items)
-    3. 選擇題 (choice_items)
-    4. 閱讀測驗題組 (reading_items)
-    5. 中譯英題目 (trans_items)
-    """
-    os.makedirs(EXPORTED_TXT_DIR, exist_ok=True)
-    raw_lines_text = extract_text_from_pdf(pdf_path, preserve_newlines=True)
-    merged_text = extract_text_from_pdf(pdf_path, preserve_newlines=False)
-
-    # 1. 匯出乾淨 UTF-8 純文字檔（完整保留 KK 音標與題目）
-    txt_filename = os.path.splitext(os.path.basename(pdf_path))[0] + ".txt"
-    exported_txt_path = os.path.join(EXPORTED_TXT_DIR, txt_filename)
-    with open(exported_txt_path, "w", encoding="utf-8") as f:
-        f.write(f"# 來源檔案：{os.path.basename(pdf_path)}\n\n")
-        f.write(raw_lines_text)
-
-    # 2. 偵測是否包含 KK 音標字彙表
-    vocab_items = []
-    level_texts = split_text_by_levels(merged_text)
-    if level_texts:
-        for lvl in sorted(level_texts.keys()):
-            vocab_items.extend(extract_entries_from_level_text(lvl, level_texts[lvl]))
-    elif len(re.findall(r'\[[^\]]+\]', merged_text)) >= 15:
-        vocab_items.extend(extract_entries_from_level_text(3, merged_text))
-
-    # 3. 抓取全卷答案對照表
-    ans_map = extract_answer_key_map(raw_lines_text)
-
-    # 4. 解析四選一選擇題（含題幹、選項 (A)(B)(C)(D) 與就近解析）
-    choice_items = []
-    q_pattern = re.compile(
-        r'(?:^|\n)\s*(\d{1,2})\s*[.)．、]\s*(.+?)\n'
-        r'\s*[\(（]A[\)）]\s*(.+?)\s*[\(（]B[\)）]\s*(.+?)\s*'
-        r'(?:\n\s*)?[\(（]C[\)）]\s*(.+?)\s*[\(（]D[\)）]\s*(.+?)(?=\n|$)',
-        re.DOTALL
-    )
-
-    matched_q_nums = set()
-    for m in q_pattern.finditer(raw_lines_text):
-        q_num = int(m.group(1))
-        q_stem = re.sub(r'\s+', ' ', m.group(2)).strip()
-        opt_a = re.sub(r'\s+', ' ', m.group(3)).strip()
-        opt_b = re.sub(r'\s+', ' ', m.group(4)).strip()
-        opt_c = re.sub(r'\s+', ' ', m.group(5)).strip()
-        opt_d = re.sub(r'\s+', ' ', m.group(6)).strip()
-
-        if len(q_stem) < 8:
-            continue
-
-        # 往後搜尋 250 字元內是否有「答案：(X)」或「解析：...」
-        tail_snippet = raw_lines_text[m.end():m.end() + 260]
-        local_ans_m = re.search(r'(?:答案|解答|Ans)\s*[:：]?\s*[\(（]?\s*([A-D])\s*[\)）]?', tail_snippet, re.IGNORECASE)
-        ans_letter = local_ans_m.group(1).upper() if local_ans_m else ans_map.get(q_num, "")
-
-        exp_m = re.search(r'(?:解析|詳解|說明)\s*[:：]\s*(.+?)(?=\n\s*\d{1,2}\s*[.)．、]|\n\s*[\(（]A[\)）]|$)', tail_snippet, re.DOTALL)
-        exp_text = re.sub(r'\s+', ' ', exp_m.group(1)).strip() if exp_m else f"來源：{source_tag} 第 {q_num} 題"
-        if not ans_letter:
-            ans_letter = "A"
-            exp_text += "（原檔未附標準答案，預設標記 A，可於 choice_bank.txt 調整）"
-
-        cat_label = "克漏字" if q_num >= 11 and q_num <= 20 else "詞彙題"
-        choice_items.append({
-            "category": f"{source_tag}｜{cat_label}",
-            "question": q_stem,
-            "options": {"A": opt_a, "B": opt_b, "C": opt_c, "D": opt_d},
-            "answer": ans_letter,
-            "explanation": exp_text
-        })
-        matched_q_nums.add(q_num)
-
-    # 5. 解析閱讀測驗短文＋題組（偵測連續英文段落 >= 450 字元且後方緊跟多題四選一）
-    reading_items = []
-    passage_pattern = re.compile(
-        r'(?:第\s*\d+\s*至\s*\d+\s*題為題組|閱讀測驗[^\n]*)\s*\n'
-        r'([A-Za-z0-9\s,.;:\'\"()\-\—\–\n]{380,3500}?)'
-        r'(?=\n\s*\d{1,2}\s*[.)．、]\s*[A-Za-z])',
-        re.DOTALL
-    )
-    for idx_p, pm in enumerate(passage_pattern.finditer(raw_lines_text), 1):
-        passage_body = re.sub(r'\s+', ' ', pm.group(1)).strip()
-        if len(passage_body) < 350:
-            continue
-        after_passage = raw_lines_text[pm.end():pm.end() + 2500]
-        sub_qs = []
-        for sqm in q_pattern.finditer(after_passage):
-            sq_num = int(sqm.group(1))
-            sq_stem = re.sub(r'\s+', ' ', sqm.group(2)).strip()
-            sq_opts = {
-                "A": re.sub(r'\s+', ' ', sqm.group(3)).strip(),
-                "B": re.sub(r'\s+', ' ', sqm.group(4)).strip(),
-                "C": re.sub(r'\s+', ' ', sqm.group(5)).strip(),
-                "D": re.sub(r'\s+', ' ', sqm.group(6)).strip(),
-            }
-            sq_ans = ans_map.get(sq_num, "A")
-            sub_qs.append({
-                "question": sq_stem,
-                "options": sq_opts,
-                "answer": sq_ans,
-                "explanation": f"來源：{source_tag} 第 {sq_num} 題"
-            })
-            if len(sub_qs) >= 5:
-                break
-
-        if len(sub_qs) >= 2:
-            reading_items.append({
-                "title": f"{source_tag}｜閱讀題組 #{idx_p}",
-                "passage": passage_body,
-                "questions": sub_qs,
-                "vocab_notes": ""
-            })
-
-    # 6. 解析中譯英題目（偵測「中譯英」區塊中的中文句與參考英文句子）
-    trans_items = []
-    trans_sec = re.search(r'(?:中譯英|翻譯題)(.+?)(?=英文作文|第貳部分|寫作測驗|$)', raw_lines_text, re.DOTALL)
-    if trans_sec:
-        sec_text = trans_sec.group(1)
-        # 尋找「1. 中文句子」以及下方可能出現的「參考答案 / 範文：英文句子」
-        for tm in re.finditer(r'(?:^|\n)\s*[12]\s*[.)．、]\s*([^\n]{8,120}[\u4e00-\u9fff][^\n]{2,120})', sec_text):
-            chi_line = tm.group(1).strip()
-            after_t = sec_text[tm.end():tm.end() + 300]
-            ref_m = re.search(r'(?:參考答案|範文|解答|Ans)?\s*[:：]?\s*([A-Z][A-Za-z0-9\s,;:\'\"\-]{15,220}[.?!])', after_t)
-            if ref_m:
-                ref_en = re.sub(r'\s+', ' ', ref_m.group(1)).strip()
-                # 自動萃取長度 >= 5 的實詞作為檢測關鍵字
-                kws = list(dict.fromkeys(re.findall(r'\b[a-zA-Z]{5,}\b', ref_en)))[:6]
-                trans_items.append({
-                    "topic": f"{source_tag}｜中譯英",
-                    "chinese": chi_line,
-                    "reference": ref_en,
-                    "keywords": kws,
-                    "grammar_tip": f"來源：{source_tag}"
-                })
-
-    return {
-        "exported_txt": exported_txt_path,
-        "vocab": vocab_items,
-        "choice": choice_items,
-        "reading": reading_items,
-        "translation": trans_items
-    }
-
-
-def run_batch_pdf_import(cached_vocab_entries):
-    """主選單選項 5：一鍵批量掃描並匯入資料夾內所有學測英文 PDF"""
-    print(f"\n{LINE_THICK}")
-    print(f"  {c_text('📂 批量匯入所有學測英文 PDF 到文字檔', Colors.CYAN, Colors.BOLD)}")
-    print(LINE_THIN)
-    print(f"  預設掃描資料夾：{c_text(BASE_DIR, Colors.WHITE)}")
-    print(f"  純文字備份目錄：{c_text('imported_pdfs_txt/', Colors.GREEN)}")
-    print(LINE_THIN)
-
-    custom_dir = input("輸入 PDF 資料夾路徑（直接按 Enter 掃描目前資料夾，q 返回）：").strip()
-    if custom_dir.lower() == "q":
-        return cached_vocab_entries
-
-    target_dir = custom_dir if custom_dir else BASE_DIR
-    if not os.path.isdir(target_dir):
-        print(f"  {c_text(f'❌ 找不到資料夾：{target_dir}', Colors.RED, Colors.BOLD)}")
-        return cached_vocab_entries
-
-    pdf_files = sorted([
-        os.path.join(target_dir, f)
-        for f in os.listdir(target_dir)
-        if f.lower().endswith(".pdf")
-    ])
-
-    if not pdf_files:
-        print(f"  {c_text('⚠️ 該資料夾內沒有找到任何 .pdf 檔案！', Colors.YELLOW)}")
-        return cached_vocab_entries
-
-    print(f"\n  找到 {c_text(str(len(pdf_files)), Colors.GREEN, Colors.BOLD)} 份 PDF 檔案：")
-    for idx, p in enumerate(pdf_files, 1):
-        print(f"    {idx}. {os.path.basename(p)}")
-
-    force_all = input("\n是否強制重新解析已匯入過的 PDF？(y 全部重匯 / Enter 僅匯入新檔)：").strip().lower() == "y"
-
-    import_log = load_import_log()
-
-    # 載入既有四大題庫以便去重合併
-    master_vocab = get_master_vocab(cached_vocab_entries) or []
-    vocab_seen = {(x["level"], x["eng_lower"]) for x in master_vocab}
-
-    choice_bank = load_jsonl_bank(CHOICE_BANK_FILE, DEFAULT_CHOICE_QUESTIONS)
-    choice_seen = {x["question"].strip() for x in choice_bank}
-
-    reading_bank = load_jsonl_bank(READING_BANK_FILE, DEFAULT_READING_PASSAGES)
-    reading_seen = {x["passage"][:80].strip() for x in reading_bank}
-
-    trans_bank = load_jsonl_bank(TRANSLATION_BANK_FILE, DEFAULT_TRANSLATION_QUESTIONS)
-    trans_seen = {x["chinese"].strip() for x in trans_bank}
-
-    total_new_vocab = 0
-    total_new_choice = 0
-    total_new_reading = 0
-    total_new_trans = 0
-    processed_count = 0
-
-    for pdf_path in pdf_files:
-        fname = os.path.basename(pdf_path)
-        source_tag = os.path.splitext(fname)[0]
-        fhash = compute_file_hash(pdf_path)
-
-        if not force_all and fname in import_log and import_log[fname] == fhash:
-            print(f"\n  {c_text('⏭️ 略過（已匯入）：', Colors.DIM)}{fname}")
-            continue
-
-        print(f"\n  {c_text('⏳ 正在解析並轉存文字檔：', Colors.YELLOW)}{c_text(fname, Colors.WHITE, Colors.BOLD)}")
-        parsed = parse_exam_pdf_into_banks(pdf_path, source_tag)
-
-        new_v = 0
-        for item in parsed["vocab"]:
-            key = (item["level"], item["eng_lower"])
-            if key not in vocab_seen:
-                vocab_seen.add(key)
-                master_vocab.append(item)
-                new_v += 1
-
-        new_c = 0
-        for item in parsed["choice"]:
-            key = item["question"].strip()
-            if key not in choice_seen:
-                choice_seen.add(key)
-                choice_bank.append(item)
-                new_c += 1
-
-        new_r = 0
-        for item in parsed["reading"]:
-            key = ite_raw}"
-
-        chi_prepared = re.sub(r'\(\d+\)', ';', chi_raw)
-        tokens = pos_token_pattern.split(chi_prepared)
-        current_pos = ""
-
-        for token in tokens:
-            token = token.strip()
-            if not token:
-                continue
-            if pos_token_pattern.fullmatch(token):
-                current_pos = token.lower()
-                if not current_pos.endswith('.'):
-                    current_pos += '.'
-            else:
-                meanings = split_outside_parens(token)
-                for m in meanings:
-                    m_clean = re.sub(r'^[\(（【\[][^\)\）\]】]+[\)）】\]]\s*', '', m.strip()).strip()
-                    m_clean = re.sub(r'\s*[\(（][^\)\）]*$', '', m_clean).strip()
-                    m_clean = m_clean.strip("()（）[]【】;；、,，. ")
-                    if len(m_clean) >= 1 and re.search(r'[\u4e00-\u9fff]', m_clean):
-                        if include_pos and current_pos:
-                            prompt_text = f"({current_pos}) {m_clean}"
-                        else:
-                            prompt_text = m_clean
-
-                        for v in eng_variants:
-                            if v not in grouped[prompt_text]:
-                                grouped[prompt_text].append(v)
-
-    quiz_data = [(eng_list, chi) for chi, eng_list in grouped.items()]
-    return quiz_data, word_details
-
-
-def parse_selected_levels(all_entries, selected_levels, include_pos=True):
-    """
-    先以全字庫 (Level 1-6) 合併所有同義詞群組，再篩選出「至少有一個同義詞屬於所選 Level」的題目。
-    這樣即使只選 Level 1-2 測驗，作答時輸入 Level 3-6 的正確同義單字也能通過判定！
-    """
-    level_set = set(selected_levels)
-    full_quiz_data, full_word_details = build_quiz_data_from_entries(all_entries, include_pos=include_pos)
-
-    filtered_quiz_data = []
-    for eng_list, chi in full_quiz_data:
-        if any(full_word_details.get(w, {}).get("level") in level_set for w in eng_list):
-            filtered_quiz_data.append((eng_list, chi))
-
-    return filtered_quiz_data, full_word_details
-
-
-# ================= 錯題本讀寫管理模組 =================
-
-def is_corrupted_prompt(chi):
-    """偵測舊版 PDF 解析 Bug 產生的截斷或黏連壞題"""
-    if "[" in chi and "]" in chi:
-        return True
-    core = re.sub(r'^\([a-zA-Z.]+\)\s*', '', chi).strip()
-    if core.startswith("常與 ") or core.endswith("】") or "【" in core:
-        return True
-    if len(core) == 1 and re.match(r'[\u4e00-\u9fff]', core):
-        return True
-    return False
-
-
-def load_wrong_book(filepath=WRONG_WORDS_FILE):
-    """從 wrong_words.txt 讀取既有錯題（並自動清理舊版截斷產生的異常題目）"""
-    if not os.path.exists(filepath):
-        return {}, {}
-
-    wrong_map = {}
-    details_map = {}
-    cleaned_any = False
-
-    with open(filepath, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-                chi = record["chi"]
-                if is_corrupted_prompt(chi):
-                    cleaned_any = True
-                    continue
-                wrong_map[chi] = {
-                    "eng_list": record["eng_list"],
-                    "streak": record.get("streak", 0)
-                }
-                for w, info in record["details"].items():
-                    details_map[w] = info
-            except (json.JSONDecodeError, KeyError):
-                continue
-
-    if cleaned_any:
-        save_wrong_book(wrong_map, details_map, filepath)
-
-    return wrong_map, details_map
-
-
-def save_wrong_book(wrong_map, details_map, filepath=WRONG_WORDS_FILE):
-    """將最新錯題本與累計答對進度寫回 wrong_words.txt"""
-    with open(filepath, "w", encoding="utf-8") as f:
-        for chi, data in wrong_map.items():
-            eng_list = data["eng_list"]
-            record = {
-                "chi": chi,
-                "eng_list": eng_list,
-                "streak": data.get("streak", 0),
-                "details": {w: details_map[w] for w in eng_list if w in details_map}
-            }
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
-
-
-def add_or_reset_wrong_book(new_wrong_items, word_details, filepath=WRONG_WORDS_FILE):
-    """將本次答錯的題目加入錯題本；若原本已在錯題本內，答對次數歸零"""
-    if not new_wrong_items:
-        return
-    wrong_map, details_map = load_wrong_book(filepath)
-    for eng_list, chi in new_wrong_items:
-        wrong_map[chi] = {
-            "eng_list": eng_list,
-            "streak": 0
-        }
-        for w in eng_list:
-            if w in word_details:
-                details_map[w] = word_details[w]
-    save_wrong_book(wrong_map, details_map, filepath)
-
-
-def update_wrong_book_progress(correct_chis, filepath=WRONG_WORDS_FILE):
-    """錯題複習測驗中，更新答對題目的累計次數，達標則移除"""
-    if not correct_chis:
-        return [], []
-
-    wrong_map, details_map = load_wrong_book(filepath)
-    graduated = []
-    progressed = []
-
-    for chi in correct_chis:
-        if chi in wrong_map:
-            new_streak = wrong_map[chi].get("streak", 0) + 1
-            if new_streak >= REQUIRED_CORRECT_COUNT:
-                wrong_map.pop(chi)
-                graduated.append(chi)
-            else:
-                wrong_map[chi]["streak"] = new_streak
-                progressed.append((chi, new_streak))
-
-    save_wrong_book(wrong_map, details_map, filepath)
-    return graduated, progressed
-
-
-# ================= 統一彩色排版格式化工具 =================
-
-def format_word_card(word, word_details, indent="   ", eng_color=Colors.CYAN):
-    """將單字排版為彩色易讀格式：[Level] 單字(彩色粗體) KK音標(洋紅) 完整釋義"""
-    if word not in word_details:
-        return f"{indent}• {c_text(word, eng_color, Colors.BOLD)}"
-    info = word_details[word]
-    lvl_val = info.get("level", "")
-    raw_tag = f"[L{lvl_val}] " if isinstance(lvl_val, int) else (f"[{lvl_val}] " if lvl_val else "")
-    lvl_tag = c_text(raw_tag, Colors.BLUE, Colors.BOLD) if raw_tag else ""
-    eng_part = c_text(info["display"], eng_color, Colors.BOLD)
-    kk_part = f"  {c_text(info['kk'], Colors.MAGENTA)}" if info.get("kk") else ""
-    return f"{indent}• {lvl_tag}{eng_part}{kk_part}\n{indent}  {info['chi']}"
-
-
-def format_word_list_block(eng_list, word_details, indent="   ", eng_color=Colors.CYAN):
-    """多筆同義詞垂直整齊排列"""
-    return "\n".join([format_word_card(w, word_details, indent, eng_color) for w in eng_list])
-
-
-# ================= 模式 3：單字／中文查詢字典模組 =================
-
-def run_dictionary_mode(dict_entries):
-    """模式 3 互動查詢介面"""
-    print(f"\n{LINE_THICK}")
-    print(f"  {c_text('📖 模式 3：學測單字庫即時查詢', Colors.CYAN, Colors.BOLD)}")
-    print(f"  {c_text('💡 輸入中英文查詢（輸入 q 返回主選單）', Colors.DIM)}")
+    print(f"  {c_text('🎉 批量匯入完成！', Colors.GREEN, Colors.BOLD)}")
+    print(f"  本次處理：{processed_count} 份 PDF（全部純文字皆已存於 imported_pdfs_txt/）")
+    print(f"  題庫累計新增：單字 +{total_new_vocab} ｜ 選擇 +{total_new_choice} ｜ 閱讀 +{total_new_reading} ｜ 翻譯 +{total_new_trans}")
     print(LINE_THICK)
+    input(c_text("按 Enter 鍵返回主選單...", Colors.DIM))
 
-    while True:
-        query = input(f"\n{c_text('請輸入查詢關鍵字：', Colors.BOLD)}").strip()
-        if not query:
+    return master_vocab
+
+
+# ================= 分支 1：單字模組（核心邏輯） =================
+
+def split_outside_parens(text):
+    parts = []
+    buf = []
+    depth = 0
+    for ch in text:
+        if ch in "（([【":
+            depth += 1
+            buf.append(ch)
+        elif ch in "）)]】":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif depth == 0 and ch in ";；、,，":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if buf:
+        parts.append("".join(buf))
+    return parts
+
+
+def build_quiz_data_from_entries(entries, include_pos=True):
+    grouped = defaultdict(list)
+    word_details = {}
+
+    pos_token_pattern = re.compile(
+        r'(\b(?:n|v|vt|vi|adj|adv|prep|conj|pron|art|aux|int|a)\b\.?)',
+        re.IGNORECASE
+    )
+
+    for item in entries:
+        lvl = item.get("level", "自訂")
+        eng_raw = item["display"]
+        kk_raw = item.get("kk", "")
+        chi_raw = item["chi"]
+
+        eng_variants = []
+        for variant in eng_raw.split('/'):
+            v = re.sub(r'\(\d+\)', '', variant)
+            v = re.sub(r'\([a-zA-Z]+\)', '', v).strip()
+            if v and re.match(r'^[a-zA-Z][a-zA-Z\s.\'-]*$', v):
+                eng_variants.append(v.lower())
+
+        if not eng_variants:
             continue
-        if query.lower() in ("q", "quit"):
-            print(c_text("返回主選單...", Colors.DIM))
-            break
 
-        q_lower = query.lower()
-        exact_matches = []
-        partial_matches = []
-
-        for item in dict_entries:
-            variants = [
-                re.sub(r'\(\d+\)|\([a-zA-Z]+\)', '', v).strip()
-                for v in item["eng_lower"].split('/')
-            ]
-            if q_lower in variants:
-                exact_matches.append(item)
-            elif q_lower in item["eng_lower"] or query in item["chi"]:
-                partial_matches.append(item)
-
-        if not exact_matches and not partial_matches:
-            print(f"  {c_text(f'❌ 找不到與「{query}」相關的單字。', Colors.RED)}")
-            continue
-
-        if exact_matches:
-            print(f"\n  {c_text(f'🎯 完全符合「{query}」（共 {len(exact_matches)} 筆）：', Colors.GREEN, Colors.BOLD)}")
-            print(f"  {LINE_THIN}")
-            for item in exact_matches:
-                lvl_s = c_text(f"[L{item['level']}]", Colors.BLUE, Colors.BOLD)
-                eng_s = c_text(item["display"], Colors.CYAN, Colors.BOLD)
-                kk_s = c_text(item["kk"], Colors.MAGENTA)
-                print(f"  {lvl_s} {eng_s}  {kk_s}")
-                print(f"       {item['chi']}")
-
-        if partial_matches:
-            show_limit = 15
-            extra_note = f"（前 {show_limit} 筆）" if len(partial_matches) > show_limit else ""
-            print(f"\n  {c_text(f'🔍 相關字詞（共 {len(partial_matches)} 筆{extra_note}）：', Colors.YELLOW, Colors.BOLD)}")
-            print(f"  {LINE_THIN}")
-            for item in partial_matches[:show_limit]:
-                lvl_s = c_text(f"[L{item['level']}]", Colors.BLUE)
-                eng_s = c_text(item["display"], Colors.CYAN, Colors.BOLD)
-                kk_s = c_text(item["kk"], Colors.MAGENTA)
-                print(f"  {lvl_s} {eng_s} {kk_s} -> {item['chi']}")
-
-
-# ================= 模式 4：錯題本複習單字瀏覽／字卡模組 =================
-
-def run_wrong_book_review_mode():
-    """模式 4：瀏覽錯題本、字卡遮罩背誦、關鍵字篩選或手動移除已熟記單字"""
-    while True:
-        wrong_map, wrong_details = load_wrong_book()
-        if not wrong_map:
-            print(f"\n{c_text('🎉 目前錯題本是空的！沒有需要複習的錯題。', Colors.GREEN, Colors.BOLD)}")
-            return
-
-        items = list(wrong_map.items())
-
-        print(f"\n{LINE_THICK}")
-        print(f"  {c_text(f'📚 模式 4：錯題本複習（共 {len(items)} 題）', Colors.CYAN, Colors.BOLD)}")
-        print(LINE_THIN)
-        print(format_menu_item("1", "完整列表總覽", "含音標、完整釋義與進度", keywords=["完整列表總覽"]))
-        print(format_menu_item("2", "字卡默背模式", "看中文回想，按 Enter 看答案", keywords=["字卡默背模式", "Enter"]))
-        print(format_menu_item("3", "搜尋錯題本", "中英文關鍵字篩選", keywords=["搜尋錯題本"]))
-        print(format_menu_item("4", "手動移除已背熟的錯題", keywords=["手動移除"]))
-        print(format_menu_item("q", "返回主選單", keywords=["返回主選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
-        print(LINE_THICK)
-
-        sub_choice = input("請選擇複習方式 (1 / 2 / 3 / 4 / q)：").strip().lower()
-
-        if sub_choice in ("q", "quit"):
-            break
-
-        if sub_choice == "1" or sub_choice == "":
-            print(f"\n{LINE_THICK}")
-            print(f"  {c_text(f'📖 錯題本清單（答對 {REQUIRED_CORRECT_COUNT} 次自動畢業）', Colors.CYAN, Colors.BOLD)}")
-            print(LINE_THICK)
-            for idx, (chi, data) in enumerate(items, 1):
-                streak = data.get("streak", 0)
-              word_details[v] = {
+        for v in eng_variants:
+            if v not in word_details:
+                word_details[v] = {
                     "level": lvl,
                     "display": eng_raw,
                     "kk": kk_raw,
@@ -2486,16 +690,18 @@ def run_wrong_book_review_mode():
 
 
 def parse_selected_levels(all_entries, selected_levels, include_pos=True):
-    """從完整字庫篩選指定 Level 範圍並建構測驗題庫"""
     level_set = set(selected_levels)
-    filtered = [item for item in all_entries if item.get("level") in level_set]
-    return build_quiz_data_from_entries(filtered, include_pos=include_pos)
+    full_quiz_data, full_word_details = build_quiz_data_from_entries(all_entries, include_pos=include_pos)
 
+    filtered_quiz_data = []
+    for eng_list, chi in full_quiz_data:
+        if any(full_word_details.get(w, {}).get("level") in level_set for w in eng_list):
+            filtered_quiz_data.append((eng_list, chi))
 
-# ================= 錯題本讀寫管理模組 =================
+    return filtered_quiz_data, full_word_details
+
 
 def is_corrupted_prompt(chi):
-    """偵測舊版 PDF 解析 Bug 產生的截斷或黏連壞題（如 '(n.) 抱'、'(vt.) 常與 can' 或含 KK 音標）"""
     if "[" in chi and "]" in chi:
         return True
     core = re.sub(r'^\([a-zA-Z.]+\)\s*', '', chi).strip()
@@ -2507,7 +713,6 @@ def is_corrupted_prompt(chi):
 
 
 def load_wrong_book(filepath=WRONG_WORDS_FILE):
-    """從 wrong_words.txt 讀取既有錯題（並自動清理舊版截斷產生的異常題目）"""
     if not os.path.exists(filepath):
         return {}, {}
 
@@ -2542,7 +747,6 @@ def load_wrong_book(filepath=WRONG_WORDS_FILE):
 
 
 def save_wrong_book(wrong_map, details_map, filepath=WRONG_WORDS_FILE):
-    """將最新錯題本與累計答對進度寫回 wrong_words.txt"""
     with open(filepath, "w", encoding="utf-8") as f:
         for chi, data in wrong_map.items():
             eng_list = data["eng_list"]
@@ -2556,7 +760,6 @@ def save_wrong_book(wrong_map, details_map, filepath=WRONG_WORDS_FILE):
 
 
 def add_or_reset_wrong_book(new_wrong_items, word_details, filepath=WRONG_WORDS_FILE):
-    """將本次答錯的題目加入錯題本；若原本已在錯題本內，答對次數歸零"""
     if not new_wrong_items:
         return
     wrong_map, details_map = load_wrong_book(filepath)
@@ -2572,7 +775,6 @@ def add_or_reset_wrong_book(new_wrong_items, word_details, filepath=WRONG_WORDS_
 
 
 def update_wrong_book_progress(correct_chis, filepath=WRONG_WORDS_FILE):
-    """錯題複習測驗中，更新答對題目的累計次數，達標則移除"""
     if not correct_chis:
         return [], []
 
@@ -2594,10 +796,7 @@ def update_wrong_book_progress(correct_chis, filepath=WRONG_WORDS_FILE):
     return graduated, progressed
 
 
-# ================= 統一彩色排版格式化工具 =================
-
 def format_word_card(word, word_details, indent="   ", eng_color=Colors.CYAN):
-    """將單字排版為彩色易讀格式：[Level] 單字(彩色粗體) KK音標(洋紅) 完整釋義"""
     if word not in word_details:
         return f"{indent}• {c_text(word, eng_color, Colors.BOLD)}"
     info = word_details[word]
@@ -2610,17 +809,13 @@ def format_word_card(word, word_details, indent="   ", eng_color=Colors.CYAN):
 
 
 def format_word_list_block(eng_list, word_details, indent="   ", eng_color=Colors.CYAN):
-    """多筆同義詞垂直整齊排列"""
     return "\n".join([format_word_card(w, word_details, indent, eng_color) for w in eng_list])
 
 
-# ================= 模式 3：單字／中文查詢字典模組 =================
-
 def run_dictionary_mode(dict_entries):
-    """模式 3 互動查詢介面"""
     print(f"\n{LINE_THICK}")
-    print(f"  {c_text('📖 模式 3：學測單字庫即時查詢', Colors.CYAN, Colors.BOLD)}")
-    print(f"  {c_text('💡 輸入中英文查詢（輸入 q 返回主選單）', Colors.DIM)}")
+    print(f"  {c_text('📖 學測單字庫即時查詢', Colors.CYAN, Colors.BOLD)}")
+    print(f"  {c_text('💡 輸入中英文查詢（輸入 q 返回上一層）', Colors.DIM)}")
     print(LINE_THICK)
 
     while True:
@@ -2628,7 +823,6 @@ def run_dictionary_mode(dict_entries):
         if not query:
             continue
         if query.lower() in ("q", "quit"):
-            print(c_text("返回主選單...", Colors.DIM))
             break
 
         q_lower = query.lower()
@@ -2671,10 +865,7 @@ def run_dictionary_mode(dict_entries):
                 print(f"  {lvl_s} {eng_s} {kk_s} -> {item['chi']}")
 
 
-# ================= 模式 4：錯題本複習單字瀏覽／字卡模組 =================
-
 def run_wrong_book_review_mode():
-    """模式 4：瀏覽錯題本、字卡遮罩背誦、關鍵字篩選或手動移除已熟記單字"""
     while True:
         wrong_map, wrong_details = load_wrong_book()
         if not wrong_map:
@@ -2684,159 +875,13 @@ def run_wrong_book_review_mode():
         items = list(wrong_map.items())
 
         print(f"\n{LINE_THICK}")
-        print(f"  {c_text(f'📚 模式 4：錯題本複習（共 {len(items)} 題）', Colors.CYAN, Colors.BOLD)}")
+        print(f"  {c_text(f'📚 錯題本複習（共 {len(items)} 題）', Colors.CYAN, Colors.BOLD)}")
         print(LINE_THIN)
         print(format_menu_item("1", "完整列表總覽", "含音標、完整釋義與進度", keywords=["完整列表總覽"]))
         print(format_menu_item("2", "字卡默背模式", "看中文回想，按 Enter 看答案", keywords=["字卡默背模式", "Enter"]))
         print(format_menu_item("3", "搜尋錯題本", "中英文關鍵字篩選", keywords=["搜尋錯題本"]))
         print(format_menu_item("4", "手動移除已背熟的錯題", keywords=["手動移除"]))
-        print(format_menu_item("q", "返回主選單", keywords=["返回主選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
-        print(LINE_THICK)
-
-        sub_choice = input("請選擇複習方式 (1 / 2 / 3 / 4 / q)：").strip().lower()
-
-        if sub_choice in ("q", "quit"):
-            break
-
-        if sub_choice == "1" or sub_choice == "":
-            print(f"\n{LINE_THICK}")
-            print(f"  {c_text(f'📖 錯題本清單（答對 {REQUIRED_CORRECT_COUNT} 次自動畢業）', Colors.CYAN, Colors.BOLD)}")
-            print(LINE_THICK)
-            for idx, (chi, data) in enumerate(items, 1):
-                streak = data.get("streak", n eng_list:
-            if w in word_details:
-                details_map[w] = word_details[w]
-    save_wrong_book(wrong_map, details_map, filepath)
-
-
-def update_wrong_book_progress(correct_chis, filepath=WRONG_WORDS_FILE):
-    """錯題複習測驗中，更新答對題目的累計次數，達標則移除"""
-    if not correct_chis:
-        return [], []
-
-    wrong_map, details_map = load_wrong_book(filepath)
-    graduated = []
-    progressed = []
-
-    for chi in correct_chis:
-        if chi in wrong_map:
-            new_streak = wrong_map[chi].get("streak", 0) + 1
-            if new_streak >= REQUIRED_CORRECT_COUNT:
-                wrong_map.pop(chi)
-                graduated.append(chi)
-            else:
-                wrong_map[chi]["streak"] = new_streak
-                progressed.append((chi, new_streak))
-
-    save_wrong_book(wrong_map, details_map, filepath)
-    return graduated, progressed
-
-
-# ================= 統一彩色排版格式化工具 =================
-
-def format_word_card(word, word_details, indent="   ", eng_color=Colors.CYAN):
-    """將單字排版為彩色易讀格式：[Level] 單字(彩色粗體) KK音標(洋紅) 完整釋義"""
-    if word not in word_details:
-        return f"{indent}• {c_text(word, eng_color, Colors.BOLD)}"
-    info = word_details[word]
-    lvl_val = info.get("level", "")
-    raw_tag = f"[L{lvl_val}] " if isinstance(lvl_val, int) else (f"[{lvl_val}] " if lvl_val else "")
-    lvl_tag = c_text(raw_tag, Colors.BLUE, Colors.BOLD) if raw_tag else ""
-    eng_part = c_text(info["display"], eng_color, Colors.BOLD)
-    kk_part = f"  {c_text(info['kk'], Colors.MAGENTA)}" if info.get("kk") else ""
-    return f"{indent}• {lvl_tag}{eng_part}{kk_part}\n{indent}  {info['chi']}"
-
-
-def format_word_list_block(eng_list, word_details, indent="   ", eng_color=Colors.CYAN):
-    """多筆同義詞垂直整齊排列"""
-    return "\n".join([format_word_card(w, word_details, indent, eng_color) for w in eng_list])
-
-
-# ================= 模式 3：單字／中文查詢字典模組 =================
-
-def build_dictionary_index(level_texts):
-    """建立全 6 個 Level 的完整查詢索引"""
-    all_entries = []
-    for lvl in sorted(level_texts.keys()):
-        all_entries.extend(extract_entries_from_level_text(lvl, level_texts[lvl]))
-    return all_entries
-
-
-def run_dictionary_mode(dict_entries):
-    """模式 3 互動查詢介面"""
-    print(f"\n{LINE_THICK}")
-    print(f"  {c_text('📖 模式 3：學測單字庫即時查詢', Colors.CYAN, Colors.BOLD)}")
-    print(f"  {c_text('💡 輸入中英文查詢（輸入 q 返回主選單）', Colors.DIM)}")
-    print(LINE_THICK)
-
-    while True:
-        query = input(f"\n{c_text('請輸入查詢關鍵字：', Colors.BOLD)}").strip()
-        if not query:
-            continue
-        if query.lower() in ("q", "quit"):
-            print(c_text("返回主選單...", Colors.DIM))
-            break
-
-        q_lower = query.lower()
-        exact_matches = []
-        partial_matches = []
-
-        for item in dict_entries:
-            variants = [
-                re.sub(r'\(\d+\)|\([a-zA-Z]+\)', '', v).strip()
-                for v in item["eng_lower"].split('/')
-            ]
-            if q_lower in variants:
-                exact_matches.append(item)
-            elif q_lower in item["eng_lower"] or query in item["chi"]:
-                partial_matches.append(item)
-
-        if not exact_matches and not partial_matches:
-            print(f"  {c_text(f'❌ 找不到與「{query}」相關的單字。', Colors.RED)}")
-            continue
-
-        if exact_matches:
-            print(f"\n  {c_text(f'🎯 完全符合「{query}」（共 {len(exact_matches)} 筆）：', Colors.GREEN, Colors.BOLD)}")
-            print(f"  {LINE_THIN}")
-            for item in exact_matches:
-                lvl_s = c_text(f"[L{item['level']}]", Colors.BLUE, Colors.BOLD)
-                eng_s = c_text(item["display"], Colors.CYAN, Colors.BOLD)
-                kk_s = c_text(item["kk"], Colors.MAGENTA)
-                print(f"  {lvl_s} {eng_s}  {kk_s}")
-                print(f"       {item['chi']}")
-
-        if partial_matches:
-            show_limit = 15
-            extra_note = f"（前 {show_limit} 筆）" if len(partial_matches) > show_limit else ""
-            print(f"\n  {c_text(f'🔍 相關字詞（共 {len(partial_matches)} 筆{extra_note}）：', Colors.YELLOW, Colors.BOLD)}")
-            print(f"  {LINE_THIN}")
-            for item in partial_matches[:show_limit]:
-                lvl_s = c_text(f"[L{item['level']}]", Colors.BLUE)
-                eng_s = c_text(item["display"], Colors.CYAN, Colors.BOLD)
-                kk_s = c_text(item["kk"], Colors.MAGENTA)
-                print(f"  {lvl_s} {eng_s} {kk_s} -> {item['chi']}")
-
-
-# ================= 模式 4：錯題本複習單字瀏覽／字卡模組 =================
-
-def run_wrong_book_review_mode():
-    """模式 4：瀏覽錯題本、字卡遮罩背誦、關鍵字篩選或手動移除已熟記單字"""
-    while True:
-        wrong_map, wrong_details = load_wrong_book()
-        if not wrong_map:
-            print(f"\n{c_text('🎉 目前錯題本是空的！沒有需要複習的錯題。', Colors.GREEN, Colors.BOLD)}")
-            return
-
-        items = list(wrong_map.items())
-
-        print(f"\n{LINE_THICK}")
-        print(f"  {c_text(f'📚 模式 4：錯題本複習（共 {len(items)} 題）', Colors.CYAN, Colors.BOLD)}")
-        print(LINE_THIN)
-        print(format_menu_item("1", "完整列表總覽", "含音標、完整釋義與進度", keywords=["完整列表總覽"]))
-        print(format_menu_item("2", "字卡默背模式", "看中文回想，按 Enter 看答案", keywords=["字卡默背模式", "Enter"]))
-        print(format_menu_item("3", "搜尋錯題本", "中英文關鍵字篩選", keywords=["搜尋錯題本"]))
-        print(format_menu_item("4", "手動移除已背熟的錯題", keywords=["手動移除"]))
-        print(format_menu_item("q", "返回主選單", keywords=["返回主選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
+        print(format_menu_item("q", "返回單字選單", keywords=["返回單字選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
         print(LINE_THICK)
 
         sub_choice = input("請選擇複習方式 (1 / 2 / 3 / 4 / q)：").strip().lower()
@@ -2938,44 +983,25 @@ def run_wrong_book_review_mode():
             print(f"  {c_text('⚠️ 無效選項，請輸入 1、2、3、4 或 q。', Colors.RED)}")
 
 
-# ================= 模式 5：自訂考題讀寫與管理模組 =================
-
 def load_custom_words(filepath=CUSTOM_WORDS_FILE):
-    """讀取自訂單字庫 (custom_words.txt)"""
-    if not os.path.exists(filepath):
-        return []
-    entries = []
-    with open(filepath, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entries.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return entries
+    return load_jsonl_bank(filepath)
 
 
 def save_custom_words(entries, filepath=CUSTOM_WORDS_FILE):
-    """寫入自訂單字庫 (custom_words.txt)"""
-    with open(filepath, "w", encoding="utf-8") as f:
-        for item in entries:
-            f.write(json.dumps(item, ensure_ascii=False) + "\n")
+    save_jsonl_bank(entries, filepath)
 
 
-def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
-    """模式 5：自訂考題主選單（測驗、從PDF快速匯入、手動新增、管理字庫）"""
+def run_custom_quiz_mode(cached_vocab_entries):
     while True:
         custom_entries = load_custom_words()
         print(f"\n{LINE_THICK}")
-        print(f"  {c_text(f'📝 模式 5：自訂考題（目前 {len(custom_entries)} 題）', Colors.CYAN, Colors.BOLD)}")
+        print(f"  {c_text(f'📝 自訂考題（目前 {len(custom_entries)} 題）', Colors.CYAN, Colors.BOLD)}")
         print(LINE_THIN)
         print(format_menu_item("1", "開始自訂考題測驗", "預設 10 題", keywords=["開始自訂考題測驗", "10 題"]))
-        print(format_menu_item("2", "從 PDF 快速匯入單字", "自動抓音標釋義", keywords=["從 PDF 快速匯入單字"]))
+        print(format_menu_item("2", "從字庫快速匯入單字", "自動抓音標釋義", keywords=["從字庫快速匯入單字"]))
         print(format_menu_item("3", "手動輸入新增考題", "補充課外單字片語", keywords=["手動輸入新增考題"]))
         print(format_menu_item("4", "檢視／刪除自訂考題庫", keywords=["檢視／刪除自訂考題庫"]))
-        print(format_menu_item("q", "返回主選單", keywords=["返回主選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
+        print(format_menu_item("q", "返回單字選單", keywords=["返回單字選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
         print(LINE_THICK)
 
         choice = input("請選擇操作 (1 / 2 / 3 / 4 / q)：").strip().lower()
@@ -3002,7 +1028,7 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
                 print(f"  {c_text('⚠️ 無法解析有效題目，請檢查中文釋義格式。', Colors.RED)}")
                 continue
 
-            run_quiz(
+            run_word_quiz(
                 words,
                 details,
                 scope_label="自訂考題庫",
@@ -3011,14 +1037,12 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
                 use_pos_hint=enable_pos_hint,
                 is_wrong_book_mode=False
             )
-            input(c_text("\n按 Enter 鍵返回模式 5 選單...", Colors.DIM))
+            input(c_text("\n按 Enter 鍵返回自訂考題選單...", Colors.DIM))
 
         elif choice == "2":
-            cached_level_texts = get_cached_levels(cached_level_texts)
-            if cached_level_texts is None:
+            cached_vocab_entries = get_master_vocab(cached_vocab_entries)
+            if cached_vocab_entries is None:
                 continue
-            if cached_dict_entries is None:
-                cached_dict_entries = build_dictionary_index(cached_level_texts)
 
             print(f"\n  {LINE_THIN}")
             print(f"  {c_text('📥 輸入英文單字（逗號或空格分隔，如 abandon, fragile）', Colors.CYAN)}")
@@ -3035,7 +1059,7 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
 
             for tw in target_words:
                 matched_items = []
-                for item in cached_dict_entries:
+                for item in cached_vocab_entries:
                     variants = [
                         re.sub(r'\(\d+\)|\([a-zA-Z]+\)', '', v).strip()
                         for v in item["eng_lower"].split('/')
@@ -3147,13 +1171,10 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
         else:
             print(f"  {c_text('⚠️ 無效選項，請輸入 1、2、3、4 或 q。', Colors.RED)}")
 
-    return cached_level_texts, cached_dict_entries
+    return cached_vocab_entries
 
-
-# ================= 測驗核心與輔助函式 =================
 
 def get_level_selection():
-    """讓使用者輸入要測驗的 Level"""
     while True:
         user_input = input("請選擇 Level（如 3-6、1,3,5，Enter 全範圍 1-6）：").strip()
         if not user_input:
@@ -3182,12 +1203,10 @@ def get_level_selection():
 
 
 def strip_pos_prefix(text):
-    """若關閉詞性提示，移除題目開頭的 '(vt.) ' 標記"""
     return re.sub(r'^\([a-zA-Z.]+\)\s*', '', text)
 
 
 def make_hint(word):
-    """產生學測文意字彙風格的首尾字母與字數提示"""
     if len(word) <= 2:
         pattern_s = f"{word[0]} _"
     else:
@@ -3196,10 +1215,6 @@ def make_hint(word):
 
 
 def get_polysemy_hint(target_word, current_prompt, word_details):
-    """
-    取得目標單字在詞典中的完整詞義（多義線索），
-    幫助在鎖定單一單字時，透過其他意思區分同義字。
-    """
     if target_word not in word_details:
         return ""
     full_chi = word_details[target_word].get("chi", "").strip()
@@ -3215,9 +1230,10 @@ def get_polysemy_hint(target_word, current_prompt, word_details):
     return full_chi
 
 
-def run_quiz(word_list, word_details, scope_label, num_questions=10, use_letter_hint=False, use_pos_hint=True, is_wrong_book_mode=False, wrong_streaks=None):
+def run_word_quiz(word_list, word_details, scope_label, num_questions=10, use_letter_hint=False, use_pos_hint=True, is_wrong_book_mode=False, wrong_streaks=None, selected_levels=None):
     count = min(num_questions, len(word_list))
     questions = random.sample(word_list, count)
+    level_set = set(selected_levels) if selected_levels else None
 
     score = 0
     answered_count = 0
@@ -3249,7 +1265,11 @@ def run_quiz(word_list, word_details, scope_label, num_questions=10, use_letter_
         print(f"\n{q_num_s}{q_chi_s}{streak_badge}")
 
         if use_letter_hint:
-            target_word = random.choice(eng_list)
+            in_scope_words = [
+                w for w in eng_list
+                if level_set and word_details.get(w, {}).get("level") in level_set
+            ]
+            target_word = random.choice(in_scope_words if in_scope_words else eng_list)
             print(f"字彙提示：{make_hint(target_word)}")
 
             polysemy_info = get_polysemy_hint(target_word, display_chi, word_details)
@@ -3308,7 +1328,7 @@ def run_quiz(word_list, word_details, scope_label, num_questions=10, use_letter_
 
     print(f"\n{LINE_THICK}")
     if answered_count == 0:
-        print(f"  {c_text('尚未作答任何題目，返回主選單。', Colors.DIM)}")
+        print(f"  {c_text('尚未作答任何題目，返回上一層。', Colors.DIM)}")
         print(LINE_THICK)
         return
 
@@ -3346,55 +1366,49 @@ def run_quiz(word_list, word_details, scope_label, num_questions=10, use_letter_
             print()
 
 
-def main():
-    cached_level_texts = None
-    cached_dict_entries = None
-
+def run_vocab_branch(cached_vocab_entries):
     while True:
         wrong_map, wrong_details = load_wrong_book()
         wrong_count = len(wrong_map)
         custom_count = len(load_custom_words())
+        txt_status = "已建檔" if os.path.exists(VOCAB_TXT_FILE) else "未建檔"
 
         print(f"\n{LINE_THICK}")
-        print(f"  {c_text('🎓 學測英文單字測驗系統主選單', Colors.CYAN, Colors.BOLD)}")
+        print(f"  {c_text('🔤 分支 1：學測單字強化系統', Colors.CYAN, Colors.BOLD)}")
         print(LINE_THIN)
-        print(format_menu_item("1", "一般測驗", "PDF 自選 Level 1-6", keywords=["一般測驗", "Level 1-6"]))
+        print(format_menu_item("1", "一般測驗", "自選 Level 1-6", keywords=["一般測驗", "Level 1-6"]))
         print(format_menu_item("2", "錯題本測驗", f"累積 {wrong_count} 題，對 {REQUIRED_CORRECT_COUNT} 次移除", keywords=["錯題本測驗", f"{wrong_count} 題", f"{REQUIRED_CORRECT_COUNT} 次"]))
         print(format_menu_item("3", "查詢字典", "查 Level、KK音標與釋義", keywords=["查詢字典", "Level", "KK音標"]))
         print(format_menu_item("4", "錯題本複習", "總覽、字卡默背、搜尋管理", keywords=["錯題本複習", "字卡默背"]))
         print(format_menu_item("5", "自訂考題", f"專屬字庫測驗匯入，共 {custom_count} 題", keywords=["自訂考題", f"{custom_count} 題"]))
-        print(format_menu_item("q", "離開程式", keywords=["離開程式"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
+        print(format_menu_item("6", "重建字庫檔", f"從 PDF 匯出 vocab.txt｜{txt_status}", keywords=["重建字庫檔", "vocab.txt", txt_status]))
+        print(format_menu_item("q", "返回主選單", keywords=["返回主選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
         print(LINE_THICK)
 
-        mode_choice = input("請輸入選項 (1 / 2 / 3 / 4 / 5 / q)：").strip().lower()
+        mode_choice = input("請選擇單字功能 (1 / 2 / 3 / 4 / 5 / 6 / q)：").strip().lower()
 
         if mode_choice == "q":
-            print(f"\n{c_text('👋 測驗結束，祝學測英文順利拿滿級分！', Colors.GREEN, Colors.BOLD)}")
             break
 
-        # 模式 5：自訂考題
-        if mode_choice == "5":
-            cached_level_texts, cached_dict_entries = run_custom_quiz_mode(
-                cached_level_texts, cached_dict_entries
-            )
+        if mode_choice == "6":
+            cached_vocab_entries = get_master_vocab(None, force_rebuild_from_pdf=True)
             continue
 
-        # 模式 4：錯題本複習單字
+        if mode_choice == "5":
+            cached_vocab_entries = run_custom_quiz_mode(cached_vocab_entries)
+            continue
+
         if mode_choice == "4":
             run_wrong_book_review_mode()
             continue
 
-        # 模式 3：查詢字典
         if mode_choice == "3":
-            cached_level_texts = get_cached_levels(cached_level_texts)
-            if cached_level_texts is None:
-                break
-            if cached_dict_entries is None:
-                cached_dict_entries = build_dictionary_index(cached_level_texts)
-            run_dictionary_mode(cached_dict_entries)
+            cached_vocab_entries = get_master_vocab(cached_vocab_entries)
+            if cached_vocab_entries is None:
+                continue
+            run_dictionary_mode(cached_vocab_entries)
             continue
 
-        # 模式 2：錯題本測驗
         if mode_choice == "2":
             if wrong_count == 0:
                 print(f"\n  {c_text('⚠️ 錯題本目前是空的！請先選 1 進行一般測驗。', Colors.RED)}")
@@ -3410,12 +1424,12 @@ def main():
             details = wrong_details
             scope = "錯題本測驗"
             is_wrong_mode = True
+            selected_lvls = None
 
-        # 模式 1：一般測驗
         elif mode_choice == "1" or mode_choice == "":
-            cached_level_texts = get_cached_levels(cached_level_texts)
-            if cached_level_texts is None:
-                break
+            cached_vocab_entries = get_master_vocab(cached_vocab_entries)
+            if cached_vocab_entries is None:
+                continue
 
             levels = get_level_selection()
 
@@ -3425,15 +1439,16 @@ def main():
             hint_choice = input("是否開啟「字數＋多義提示」？(y/n)：").strip().lower()
             enable_letter_hint = (hint_choice == "y")
 
-            words, details = parse_selected_levels(cached_level_texts, levels, include_pos=enable_pos_hint)
+            words, details = parse_selected_levels(cached_vocab_entries, levels, include_pos=enable_pos_hint)
             streaks = None
             scope = ", ".join([f"L{lvl}" for lvl in levels])
             is_wrong_mode = False
+            selected_lvls = levels
         else:
-            print(f"  {c_text('⚠️ 無效選項，請輸入 1、2、3、4、5 或 q。', Colors.RED)}")
+            print(f"  {c_text('⚠️ 無效選項，請輸入 1、2、3、4、5、6 或 q。', Colors.RED)}")
             continue
 
-        run_quiz(
+        run_word_quiz(
             words,
             details,
             scope_label=scope,
@@ -3441,13 +1456,542 @@ def main():
             use_letter_hint=enable_letter_hint,
             use_pos_hint=enable_pos_hint,
             is_wrong_book_mode=is_wrong_mode,
-            wrong_streaks=streaks
+            wrong_streaks=streaks,
+            selected_levels=selected_lvls
         )
+        input(c_text("\n按 Enter 鍵返回單字選單...", Colors.DIM))
 
-        next_step = input(c_text("\n按 Enter 返回主選單，或輸入 q 離開：", Colors.DIM)).strip().lower()
-        if next_step == "q":
+    return cached_vocab_entries
+
+
+# ================= 分支 2：選擇模組（詞彙選擇題＋克漏字） =================
+
+DEFAULT_CHOICE_QUESTIONS = [
+    {
+        "category": "詞彙題",
+        "question": "To reduce plastic waste, many coffee shops now offer a discount to customers who bring their own ______ mugs.",
+        "options": {"A": "reusable", "B": "fragile", "C": "temporary", "D": "artificial"},
+        "answer": "A",
+        "explanation": "題意：為了減少塑膠垃圾，許多咖啡店現在對自備「可重複使用的(reusable)」馬克杯的顧客提供折扣。(B)易碎的 (C)暫時的 (D)人造的。"
+    },
+    {
+        "category": "詞彙題",
+        "question": "After hours of intense negotiation, both sides finally reached a ______ that satisfied their core demands.",
+        "options": {"A": "compromise", "B": "complaint", "C": "conference", "D": "component"},
+        "answer": "A",
+        "explanation": "題意：經過數小時的激烈談判，雙方終於達成滿足彼此核心訴求的「妥協／折衷方案(compromise)」。(B)抱怨 (C)會議 (D)零件／成分。"
+    },
+    {
+        "category": "克漏字",
+        "question": "Regular exercise not only strengthens the heart ______ improves mood by releasing endorphins in the brain.",
+        "options": {"A": "or", "B": "but also", "C": "nor", "D": "yet"},
+        "answer": "B",
+        "explanation": "對等連接詞固定搭配：not only A but (also) B（不僅 A 而且 B）。"
+    },
+    {
+        "category": "詞彙題",
+        "question": "The witness gave a very ______ description of the suspect, which helped the police make an arrest within hours.",
+        "options": {"A": "vague", "B": "accurate", "C": "hostile", "D": "reluctant"},
+        "answer": "B",
+        "explanation": "題意：目擊者對嫌犯做了非常「精確的(accurate)」描述，幫助警方在幾小時內逮捕嫌犯。(A)模糊的 (C)敵意的 (D)不情願的。"
+    },
+    {
+        "category": "克漏字",
+        "question": "______ the heavy rain, the outdoor charity concert went ahead as scheduled and drew a large crowd.",
+        "options": {"A": "Although", "B": "Despite", "C": "Unless", "D": "Whereas"},
+        "answer": "B",
+        "explanation": "空格後接名詞片語 the heavy rain，須使用介系詞 Despite（儘管）；Although 為從屬連接詞，後方須接完整子句。"
+    }
+]
+
+
+def generate_auto_vocab_choices(vocab_entries, levels, count=10):
+    level_set = set(levels)
+    pool = [e for e in vocab_entries if e.get("level") in level_set and len(e["chi"]) >= 2]
+    if len(pool) < 4:
+        return []
+
+    selected = random.sample(pool, min(count, len(pool)))
+    generated = []
+    labels = ["A", "B", "C", "D"]
+
+    for item in selected:
+        distractors = random.sample([x for x in pool if x["eng_lower"] != item["eng_lower"]], 3)
+        choices = [item] + distractors
+        random.shuffle(choices)
+        ans_letter = labels[choices.index(item)]
+        opts = {labels[idx]: f"{c['display']}  {c['kk']}" for idx, c in enumerate(choices)}
+        exp_lines = [f"({labels[idx]}) {c['display']}：{c['chi']}" for idx, c in enumerate(choices)]
+        generated.append({
+            "category": f"字庫快刷 [L{item['level']}]",
+            "question": f"請選出符合中文釋義「{item['chi']}」的英文單字：",
+            "options": opts,
+            "answer": ans_letter,
+            "explanation": " ｜ ".join(exp_lines)
+        })
+    return generated
+
+
+def execute_choice_quiz(questions, title):
+    if not questions:
+        print(f"\n  {c_text('⚠️ 目前沒有可用的選擇題。', Colors.RED)}")
+        return
+
+    score = 0
+    answered = 0
+
+    print(f"\n{LINE_THICK}")
+    print(f"  {c_text(f'☑️ {title}（共 {len(questions)} 題，輸入 A/B/C/D，q 結束）', Colors.CYAN, Colors.BOLD)}")
+    print(LINE_THICK)
+
+    for idx, q in enumerate(questions, 1):
+        cat_tag = c_text(f"[{q.get('category', '選擇題')}]", Colors.BLUE, Colors.BOLD)
+        print(f"\n{c_text(f'第 {idx:02d} 題', Colors.YELLOW, Colors.BOLD)} {cat_tag}")
+        print(f"{q['question']}\n")
+        for opt_key in ["A", "B", "C", "D"]:
+            if opt_key in q["options"]:
+                print(f"  {c_text(f'({opt_key})', Colors.CYAN, Colors.BOLD)} {q['options'][opt_key]}")
+
+        while True:
+            ans = input("\n請選擇答案 (A / B / C / D / q)：").strip().upper()
+            if ans in ("A", "B", "C", "D", "Q"):
+                break
+            print(f"  {c_text('⚠️ 請輸入 A、B、C、D 或 q。', Colors.RED)}")
+
+        if ans == "Q":
+            print(f"\n{c_text('⏹️ 已中途結束測驗。', Colors.YELLOW, Colors.BOLD)}")
+            break
+
+        answered += 1
+        correct = q["answer"].upper()
+        if ans == correct:
+            score += 1
+            print(c_text(f"✅ 答對了！正確答案：({correct})", Colors.GREEN, Colors.BOLD))
+        else:
+            print(c_text(f"❌ 答錯了！你的答案：({ans}) ｜ 正確答案：({correct})", Colors.RED, Colors.BOLD))
+
+        if q.get("explanation"):
+            print(f"  {c_text('💡 解析：', Colors.MAGENTA, Colors.BOLD)}{q['explanation']}")
+        print(LINE_THIN)
+
+    if answered > 0:
+        acc = round((score / answered) * 100)
+        acc_c = Colors.GREEN if acc >= 80 else (Colors.YELLOW if acc >= 60 else Colors.RED)
+        print(f"\n{LINE_THICK}")
+        print(f"  {c_text('🏁 選擇題結算：', Colors.CYAN, Colors.BOLD)}{c_text(f'{score} / {answered}（答對率 {acc}%）', acc_c, Colors.BOLD)}")
+        print(LINE_THICK)
+
+
+def run_choice_branch(cached_vocab_entries):
+    while True:
+        bank = load_jsonl_bank(CHOICE_BANK_FILE, DEFAULT_CHOICE_QUESTIONS)
+        print(f"\n{LINE_THICK}")
+        print(f"  {c_text('☑️ 分支 2：學測選擇題演練（詞彙＋克漏字）', Colors.CYAN, Colors.BOLD)}")
+        print(LINE_THIN)
+        print(format_menu_item("1", "詞彙與克漏字題庫測驗", f"共 {len(bank)} 題，含詳解", keywords=["詞彙與克漏字題庫測驗", f"{len(bank)} 題"]))
+        print(format_menu_item("2", "單字庫四選一快刷", "從 Level 1-6 自動出選擇題", keywords=["單字庫四選一快刷", "Level 1-6"]))
+        print(format_menu_item("3", "手動新增選擇題", "擴充 choice_bank.txt", keywords=["手動新增選擇題"]))
+        print(format_menu_item("q", "返回主選單", keywords=["返回主選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
+        print(LINE_THICK)
+
+        ch = input("請選擇功能 (1 / 2 / 3 / q)：").strip().lower()
+        if ch == "q":
+            break
+
+        if ch == "1" or ch == "":
+            sample_q = random.sample(bank, min(10, len(bank)))
+            execute_choice_quiz(sample_q, "學測詞彙＆克漏字測驗")
+            input(c_text("\n按 Enter 鍵返回選擇題選單...", Colors.DIM))
+
+        elif ch == "2":
+            cached_vocab_entries = get_master_vocab(cached_vocab_entries)
+            if cached_vocab_entries is None:
+                continue
+            levels = get_level_selection()
+            qs = generate_auto_vocab_choices(cached_vocab_entries, levels, count=10)
+            execute_choice_quiz(qs, f"單字庫四選一快刷（L{','.join(map(str, levels))}）")
+            input(c_text("\n按 Enter 鍵返回選擇題選單...", Colors.DIM))
+
+        elif ch == "3":
+            print(f"\n  {LINE_THIN}")
+            print(f"  {c_text('✏️ 新增四選一選擇題（輸入 q 取消）', Colors.CYAN, Colors.BOLD)}")
+            cat = input("  1) 題型分類（如 詞彙題 / 克漏字，預設 詞彙題）：").strip() or "詞彙題"
+            q_text = input("  2) 英文題幹（空格可用 ______ 表示）：").strip()
+            if not q_text or q_text.lower() == "q":
+                continue
+            opts = {}
+            for opt_k in ["A", "B", "C", "D"]:
+                opts[opt_k] = input(f"  3) 選項 ({opt_k})：").strip()
+            ans_k = input("  4) 正確答案 (A/B/C/D)：").strip().upper()
+            if ans_k not in ("A", "B", "C", "D"):
+                print(f"  {c_text('⚠️ 正確答案必須為 A/B/C/D，取消儲存。', Colors.RED)}")
+                continue
+            exp = input("  5) 中文解析（Enter 跳過）：").strip()
+            bank.append({
+                "category": cat,
+                "question": q_text,
+                "options": opts,
+                "answer": ans_k,
+                "explanation": exp
+            })
+            save_jsonl_bank(bank, CHOICE_BANK_FILE)
+            print(f"  {c_text('✅ 已成功儲存至 choice_bank.txt！', Colors.GREEN, Colors.BOLD)}")
+        else:
+            print(f"  {c_text('⚠️ 無效選項，請輸入 1、2、3 或 q。', Colors.RED)}")
+
+    return cached_vocab_entries
+
+
+# ================= 分支 3：閱讀模組（短文閱讀測驗＋解析） =================
+
+DEFAULT_READING_PASSAGES = [
+    {
+        "title": "Urban Vertical Farming（都市垂直農業）",
+        "passage": (
+            "As the global population continues to grow and arable land becomes increasingly scarce, "
+            "urban vertical farming has emerged as a promising solution to food security. Unlike traditional "
+            "agriculture, which relies heavily on vast fields and favorable weather, vertical farms grow crops "
+            "in stacked layers inside controlled indoor environments. By utilizing LED lighting and hydroponic "
+            "systems, these facilities can produce fresh vegetables year-round while consuming up to 90 percent "
+            "less water than conventional farming. However, high initial setup costs and significant electricity "
+            "consumption remain major obstacles preventing vertical farms from completely replacing traditional farms."
+        ),
+        "questions": [
+            {
+                "question": "What is the main advantage of vertical farming mentioned in the passage?",
+                "options": {
+                    "A": "It requires almost no electricity to operate.",
+                    "B": "It allows year-round crop production with far less water.",
+                    "C": "It has completely replaced traditional agriculture in big cities.",
+                    "D": "It relies entirely on natural sunlight and rainwater."
+                },
+                "answer": "B",
+                "explanation": "文中第三句明確指出：透過 LED 照明與水耕系統，垂直農場可全年生產新鮮蔬菜，且用水量比傳統農業減少高達 90%。"
+            },
+            {
+                "question": "According to the passage, what prevents vertical farming from fully replacing traditional farming?",
+                "options": {
+                    "A": "Lack of consumer interest in indoor-grown vegetables.",
+                    "B": "Strict government bans on hydroponic systems.",
+                    "C": "High startup expenses and heavy power usage.",
+                    "D": "Shortage of LED lighting manufacturers."
+                },
+                "answer": "C",
+                "explanation": "末句指出：高昂的初期建置成本（high initial setup costs）與可觀的電力消耗（significant electricity consumption）仍是主要障礙。"
+            }
+        ],
+        "vocab_notes": "arable (adj.) 可耕作的 ｜ scarce (adj.) 缺乏的 ｜ hydroponic (adj.) 水耕的 ｜ conventional (adj.) 傳統的"
+    },
+    {
+        "title": "The Power of Micro-Habits（微習慣的力量）",
+        "passage": (
+            "Many people fail to keep their New Year's resolutions because they set overly ambitious goals, "
+            "such as exercising for an hour every single day. Behavioral psychologists suggest that adopting "
+            "'micro-habits'—tiny actions that require minimal effort—is far more effective for long-term change. "
+            "For instance, committing to reading just two pages of a book before bed eliminates the psychological "
+            "resistance associated with difficult tasks. Once the behavior becomes automatic, individuals naturally "
+            "expand the habit without relying on willpower alone."
+        ),
+        "questions": [
+            {
+                "question": "Why do many people fail to achieve their New Year's resolutions, according to the passage?",
+                "options": {
+                    "A": "They refuse to read books before going to sleep.",
+                    "B": "Their initial goals are too demanding to sustain.",
+                    "C": "They spend too much money on behavioral psychologists.",
+                    "D": "They lack enough free time on weekends."
+                },
+                "answer": "B",
+                "explanation": "首句指出人們失敗的原因在於設定了過度遠大／嚴苛的目標（overly ambitious goals）。"
+            },
+            {
+                "question": "How do micro-habits help people build lasting routines?",
+                "options": {
+                    "A": "By lowering mental resistance so the action becomes automatic.",
+                    "B": "By forcing people to rely strictly on strong willpower.",
+                    "C": "By punishing individuals when they skip a day.",
+                    "D": "By replacing sleep with productive nighttime activities."
+                },
+                "answer": "A",
+                "explanation": "文中指出微小行動能消除面對困難任務時的心理抗拒（psychological resistance），一旦行為自動化便能自然延伸。"
+            }
+        ],
+        "vocab_notes": "resolution (n.) 決心；新年新希望 ｜ ambitious (adj.) 雄心勃勃的；過高的 ｜ resistance (n.) 抗拒；阻力"
+    }
+]
+
+
+def run_reading_branch():
+    while True:
+        passages = load_jsonl_bank(READING_BANK_FILE, DEFAULT_READING_PASSAGES)
+        print(f"\n{LINE_THICK}")
+        print(f"  {c_text(f'📰 分支 3：學測閱讀測驗演練（共 {len(passages)} 篇）', Colors.CYAN, Colors.BOLD)}")
+        print(LINE_THIN)
+        print(format_menu_item("1", "隨機一篇閱讀測驗", "完整文章＋題組作答與詳解", keywords=["隨機一篇閱讀測驗"]))
+        print(format_menu_item("2", "選擇指定文章練習", "瀏覽篇目列表挑選", keywords=["選擇指定文章練習"]))
+        print(format_menu_item("3", "手動新增閱讀題組", "匯入模考／歷屆閱讀文章", keywords=["手動新增閱讀題組"]))
+        print(format_menu_item("q", "返回主選單", keywords=["返回主選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
+        print(LINE_THICK)
+
+        ch = input("請選擇功能 (1 / 2 / 3 / q)：").strip().lower()
+        if ch == "q":
+            break
+
+        target_item = None
+        if ch == "1" or ch == "":
+            if passages:
+                target_item = random.choice(passages)
+        elif ch == "2":
+            if not passages:
+                print(f"  {c_text('⚠️ 目前沒有閱讀文章。', Colors.RED)}")
+                continue
+            print(f"\n  {LINE_THIN}")
+            for idx, p in enumerate(passages, 1):
+                print(f"  {c_text(f'[{idx:02d}]', Colors.BLUE, Colors.BOLD)} {p['title']}（{len(p.get('questions', []))} 題）")
+            print(f"  {LINE_THIN}")
+            sel = input("請輸入篇目編號（q 取消）：").strip()
+            if sel.isdigit() and 1 <= int(sel) <= len(passages):
+                target_item = passages[int(sel) - 1]
+            else:
+                continue
+        elif ch == "3":
+            print(f"\n  {LINE_THIN}")
+            print(f"  {c_text('✏️ 新增閱讀測驗題組（輸入 q 取消）', Colors.CYAN, Colors.BOLD)}")
+            title = input("  1) 文章標題：").strip()
+            if not title or title.lower() == "q":
+                continue
+            print("  2) 請貼上英文文章內容（貼完按 Enter）：")
+            body = input("     ").strip()
+            if not body:
+                continue
+            q_list = []
+            while True:
+                q_str = input(f"\n  新增第 {len(q_list) + 1} 題題幹（輸入 done 完成存檔）：").strip()
+                if q_str.lower() == "done":
+                    break
+                if not q_str:
+                    continue
+                opts = {k: input(f"     選項 ({k})：").strip() for k in ["A", "B", "C", "D"]}
+                ans = input("     正確答案 (A/B/C/D)：").strip().upper()
+                exp = input("     中文解析：").strip()
+                if ans in ("A", "B", "C", "D"):
+                    q_list.append({"question": q_str, "options": opts, "answer": ans, "explanation": exp})
+            if q_list:
+                v_note = input("  3) 核心單字補充（Enter 跳過）：").strip()
+                passages.append({"title": title, "passage": body, "questions": q_list, "vocab_notes": v_note})
+                save_jsonl_bank(passages, READING_BANK_FILE)
+                print(f"  {c_text('✅ 已儲存至 reading_bank.txt！', Colors.GREEN, Colors.BOLD)}")
+            continue
+        else:
+            print(f"  {c_text('⚠️ 無效選項，請輸入 1、2、3 或 q。', Colors.RED)}")
+            continue
+
+        if target_item:
+            print(f"\n{LINE_THICK}")
+            print(f"  {c_text('📖 ' + target_item['title'], Colors.YELLOW, Colors.BOLD)}")
+            print(LINE_THICK)
+            print(f"\n{target_item['passage']}\n")
+            print(LINE_THIN)
+
+            qs = target_item.get("questions", [])
+            score = 0
+            answered = 0
+            for idx, q in enumerate(qs, 1):
+                print(f"\n{c_text(f'第 {idx} 題：', Colors.BLUE, Colors.BOLD)}{q['question']}\n")
+                for opt_k in ["A", "B", "C", "D"]:
+                    if opt_k in q["options"]:
+                        print(f"  {c_text(f'({opt_k})', Colors.CYAN, Colors.BOLD)} {q['options'][opt_k]}")
+                while True:
+                    ans = input("\n請輸入答案 (A / B / C / D / q)：").strip().upper()
+                    if ans in ("A", "B", "C", "D", "Q"):
+                        break
+                if ans == "Q":
+                    break
+                answered += 1
+                correct = q["answer"].upper()
+                if ans == correct:
+                    score += 1
+                    print(c_text(f"✅ 答對！答案為 ({correct})", Colors.GREEN, Colors.BOLD))
+                else:
+                    print(c_text(f"❌ 答錯！正確答案為 ({correct})", Colors.RED, Colors.BOLD))
+                if q.get("explanation"):
+                    print(f"  {c_text('💡 解析：', Colors.MAGENTA, Colors.BOLD)}{q['explanation']}")
+                print(LINE_THIN)
+
+            if answered > 0:
+                print(f"\n  {c_text(f'📊 本篇得分：{score} / {answered}', Colors.GREEN, Colors.BOLD)}")
+            if target_item.get("vocab_notes"):
+                print(f"  {c_text('🔑 核心單字：', Colors.CYAN, Colors.BOLD)}{target_item['vocab_notes']}")
+            input(c_text("\n按 Enter 鍵返回閱讀選單...", Colors.DIM))
+
+
+# ================= 分支 4：翻譯模組（學測中譯英實戰） =================
+
+DEFAULT_TRANSLATION_QUESTIONS = [
+    {
+        "topic": "環境與永續（分詞構句／因果句型）",
+        "chinese": "隨著氣候變遷日益嚴重，越來越多人開始意識到節約能源的重要性。",
+        "reference": "As climate change becomes increasingly severe, more and more people are beginning to realize the importance of saving energy.",
+        "keywords": ["climate change", "severe", "realize", "importance", "energy"],
+        "grammar_tip": "「隨著…」可用 As + 子句 或 With + N + V-ing；「意識到…的重要性」常用 realize/become aware of the importance of + V-ing。"
+    },
+    {
+        "topic": "科技與生活（not only... but also...）",
+        "chinese": "人工智慧不僅大幅提升了工作效率，也改變了我們日常學習的方式。",
+        "reference": "Artificial intelligence has not only greatly improved work efficiency, but also changed the way we learn in daily life.",
+        "keywords": ["artificial intelligence", "not only", "efficiency", "but also", "way"],
+        "grammar_tip": "注意對等連接詞 not only... but also... 前後動詞時態須一致（此處皆用現在完成式或過去式）。"
+    },
+    {
+        "topic": "青年與壓力（It is + adj. + for sb. to V）",
+        "chinese": "對高中生而言，在課業與課外活動之間取得平衡是一項重要的課題。",
+        "reference": "For high school students, striking a balance between schoolwork and extracurricular activities is an important task.",
+        "keywords": ["balance", "between", "schoolwork", "activities", "important"],
+        "grammar_tip": "「在 A 與 B 之間取得平衡」可用 strike/achieve a balance between A and B。"
+    },
+    {
+        "topic": "文化與觀光（關係子句）",
+        "chinese": "台灣以其多元的美食與友善的人民聞名，每年吸引數百萬名外國遊客。",
+        "reference": "Taiwan is famous for its diverse cuisine and friendly people, attracting millions of foreign tourists every year.",
+        "keywords": ["famous", "cuisine", "friendly", "attracting", "tourists"],
+        "grammar_tip": "「以…聞名」用 be famous/known for；後半句可用分詞構句 (, attracting...) 或關係子句 (, which attracts...) 連接。"
+    }
+]
+
+
+def run_translation_branch():
+    while True:
+        trans_bank = load_jsonl_bank(TRANSLATION_BANK_FILE, DEFAULT_TRANSLATION_QUESTIONS)
+        print(f"\n{LINE_THICK}")
+        print(f"  {c_text(f'✍️ 分支 4：學測中譯英實戰（共 {len(trans_bank)} 題）', Colors.CYAN, Colors.BOLD)}")
+        print(LINE_THIN)
+        print(format_menu_item("1", "開始中譯英測驗", "自動檢測必考關鍵字＋參考範文", keywords=["開始中譯英測驗", "必考關鍵字"]))
+        print(format_menu_item("2", "瀏覽全部翻譯題與句型解析", keywords=["瀏覽全部翻譯題與句型解析"]))
+        print(format_menu_item("3", "手動新增翻譯練習題", "擴充 translation_bank.txt", keywords=["手動新增翻譯練習題"]))
+        print(format_menu_item("q", "返回主選單", keywords=["返回主選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
+        print(LINE_THICK)
+
+        ch = input("請選擇功能 (1 / 2 / 3 / q)：").strip().lower()
+        if ch == "q":
+            break
+
+        if ch == "1" or ch == "":
+            if not trans_bank:
+                print(f"  {c_text('⚠️ 目前沒有翻譯題目。', Colors.RED)}")
+                continue
+            qs = random.sample(trans_bank, min(5, len(trans_bank)))
+            print(f"\n{LINE_THICK}")
+            print(f"  {c_text(f'✍️ 學測中譯英演練（本次 {len(qs)} 題，輸入 q 結束）', Colors.CYAN, Colors.BOLD)}")
+            print(LINE_THICK)
+
+            for idx, item in enumerate(qs, 1):
+                topic_s = c_text(f"[{item.get('topic', '中譯英')}]", Colors.BLUE, Colors.BOLD)
+                print(f"\n{c_text(f'第 {idx:02d} 題', Colors.YELLOW, Colors.BOLD)} {topic_s}")
+                print(f"中文題目：{c_text(item['chinese'], Colors.WHITE, Colors.BOLD)}")
+                user_en = input("\n請輸入英文翻譯（q 結束）：").strip()
+                if user_en.lower() == "q":
+                    break
+
+                user_lower = user_en.lower()
+                kws = item.get("keywords", [])
+                hit = [k for k in kws if k.lower() in user_lower]
+                missed = [k for k in kws if k.lower() not in user_lower]
+
+                if kws:
+                    hit_rate = round((len(hit) / len(kws)) * 100)
+                    rate_c = Colors.GREEN if hit_rate >= 80 else (Colors.YELLOW if hit_rate >= 50 else Colors.RED)
+                    print(f"\n  {c_text(f'🎯 核心關鍵字命中率：{len(hit)}/{len(kws)} ({hit_rate}%)', rate_c, Colors.BOLD)}")
+                    if hit:
+                        print(f"  {c_text('✅ 已命中：', Colors.GREEN)}{', '.join(hit)}")
+                    if missed:
+                        print(f"  {c_text('⚠️ 建議補充關鍵詞：', Colors.YELLOW)}{', '.join(missed)}")
+
+                print(f"\n  {c_text('📘 參考範文：', Colors.CYAN, Colors.BOLD)}{item['reference']}")
+                if item.get("grammar_tip"):
+                    print(f"  {c_text('💡 句型重點：', Colors.MAGENTA, Colors.BOLD)}{item['grammar_tip']}")
+                print(LINE_THIN)
+
+            input(c_text("\n按 Enter 鍵返回翻譯選單...", Colors.DIM))
+
+        elif ch == "2":
+            print(f"\n{LINE_THICK}")
+            print(f"  {c_text('📚 學測中譯英題庫總覽', Colors.CYAN, Colors.BOLD)}")
+            print(LINE_THICK)
+            for idx, item in enumerate(trans_bank, 1):
+                print(f"\n  {c_text(f'[{idx:02d}]', Colors.BLUE, Colors.BOLD)} {c_text(item['chinese'], Colors.YELLOW, Colors.BOLD)}")
+                print(f"       範文：{c_text(item['reference'], Colors.GREEN)}")
+                if item.get("grammar_tip"):
+                    print(f"       重點：{item['grammar_tip']}")
+            print(f"\n{LINE_THICK}")
+            input(c_text("按 Enter 鍵返回翻譯選單...", Colors.DIM))
+
+        elif ch == "3":
+            print(f"\n  {LINE_THIN}")
+            print(f"  {c_text('✏️ 新增中譯英練習題（輸入 q 取消）', Colors.CYAN, Colors.BOLD)}")
+            topic = input("  1) 主題分類（如 科技／環境，預設 綜合練習）：").strip() or "綜合練習"
+            chi = input("  2) 中文題目：").strip()
+            if not chi or chi.lower() == "q":
+                continue
+            ref = input("  3) 英文參考範文：").strip()
+            if not ref:
+                continue
+            kw_str = input("  4) 核心檢測關鍵字（逗號分隔，如 climate change, energy）：").strip()
+            kws = [k.strip() for k in re.split(r'[,，]+', kw_str) if k.strip()]
+            tip = input("  5) 句型／文法提示（Enter 跳過）：").strip()
+            trans_bank.append({
+                "topic": topic,
+                "chinese": chi,
+                "reference": ref,
+                "keywords": kws,
+                "grammar_tip": tip
+            })
+            save_jsonl_bank(trans_bank, TRANSLATION_BANK_FILE)
+            print(f"  {c_text('✅ 已成功儲存至 translation_bank.txt！', Colors.GREEN, Colors.BOLD)}")
+        else:
+            print(f"  {c_text('⚠️ 無效選項，請輸入 1、2、3 或 q。', Colors.RED)}")
+
+
+# ================= 主選單入口（四大分支＋批量匯入） =================
+
+def main():
+    cached_vocab_entries = None
+
+    while True:
+        wrong_count = len(load_wrong_book()[0])
+        choice_count = len(load_jsonl_bank(CHOICE_BANK_FILE, DEFAULT_CHOICE_QUESTIONS))
+        reading_count = len(load_jsonl_bank(READING_BANK_FILE, DEFAULT_READING_PASSAGES))
+        trans_count = len(load_jsonl_bank(TRANSLATION_BANK_FILE, DEFAULT_TRANSLATION_QUESTIONS))
+
+        print(f"\n{LINE_THICK}")
+        title_str = c_text("🎓 學測英文全科複習系統主選單", Colors.CYAN, Colors.BOLD)
+        ver_str = c_text(f"v{APP_VERSION}", Colors.DIM)
+        print(f"  {title_str} {ver_str}")
+        print(LINE_THIN)
+        print(format_menu_item("1", "單字", f"Level 1-6 測驗、字典、字卡、錯題 {wrong_count} 題", keywords=["單字", "Level 1-6", f"錯題 {wrong_count} 題"]))
+        print(format_menu_item("2", "選擇", f"詞彙題、克漏字、四選一快刷（{choice_count} 題）", keywords=["選擇", "詞彙題", "克漏字", "四選一快刷"]))
+        print(format_menu_item("3", "閱讀", f"短文閱讀測驗與核心單字解析（{reading_count} 篇）", keywords=["閱讀", "短文閱讀測驗"]))
+        print(format_menu_item("4", "翻譯", f"學測中譯英實戰與關鍵字檢測（{trans_count} 題）", keywords=["翻譯", "中譯英實戰"]))
+        print(format_menu_item("5", "批量匯入學測 PDF", "轉存純文字檔並自動分類題庫", keywords=["批量匯入學測 PDF", "自動分類題庫"]))
+        print(format_menu_item("q", "離開程式", keywords=["離開程式"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
+        print(LINE_THICK)
+
+        branch = input("請選擇複習功能 (1 / 2 / 3 / 4 / 5 / q)：").strip().lower()
+
+        if branch == "q":
             print(f"\n{c_text('👋 測驗結束，祝學測英文順利拿滿級分！', Colors.GREEN, Colors.BOLD)}")
             break
+        elif branch == "1":
+            cached_vocab_entries = run_vocab_branch(cached_vocab_entries)
+        elif branch == "2":
+            cached_vocab_entries = run_choice_branch(cached_vocab_entries)
+        elif branch == "3":
+            run_reading_branch()
+        elif branch == "4":
+            run_translation_branch()
+        elif branch == "5":
+            cached_vocab_entries = run_batch_pdf_import(cached_vocab_entries)
+        else:
+            print(f"  {c_text('⚠️ 無效選項，請輸入 1、2、3、4、5 或 q。', Colors.RED)}")
 
 
 if __name__ == "__main__":
