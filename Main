@@ -565,6 +565,264 @@ def run_batch_pdf_import(cached_vocab_entries):
 
         new_r = 0
         for item in parsed["reading"]:
+            key = iteog(log_data):
+    with open(IMPORT_LOG_FILE, "w", encoding="utf-8") as f:
+        json.dump(log_data, f, ensure_ascii=False, indent=2)
+
+
+def extract_answer_key_map(full_text):
+    """
+    從考卷或詳解本文字中自動抓取標準答案對照表（如 '1. A 2. C' 或 '1~5: A B C D A' 或 '答案：(B)'）
+    """
+    ans_map = {}
+    # 格式 1: 1. (A) / 1. A / 01. B / 1) C
+    for m in re.finditer(r'(?:^|[\s,，;；])(\d{1,2})\s*[.)．、:：]\s*[\(（]?\s*([A-D])\s*[\)）]?(?=$|[\s,，;；])', full_text):
+        q_num = int(m.group(1))
+        if 1 <= q_num <= 60:
+            ans_map[q_num] = m.group(2).upper()
+
+    # 格式 2: 連續答案列（如 1-5 ABCDA 或 1~5: A B C D A）
+    for m in re.finditer(r'(\d{1,2})\s*[-~～]\s*(\d{1,2})\s*[:：]?\s*([A-D\s]{2,20})', full_text):
+        start_q = int(m.group(1))
+        end_q = int(m.group(2))
+        letters = re.findall(r'[A-D]', m.group(3))
+        if len(letters) == (end_q - start_q + 1):
+            for offset, lt in enumerate(letters):
+                ans_map[start_q + offset] = lt
+    return ans_map
+
+
+def parse_exam_pdf_into_banks(pdf_path, source_tag):
+    """
+    將單份學測／模考／單字 PDF 解析為：
+    1. 乾淨的純文字檔備份 (imported_pdfs_txt/<檔名>.txt)
+    2. 單字條目 (vocab_items)
+    3. 選擇題 (choice_items)
+    4. 閱讀測驗題組 (reading_items)
+    5. 中譯英題目 (trans_items)
+    """
+    os.makedirs(EXPORTED_TXT_DIR, exist_ok=True)
+    raw_lines_text = extract_text_from_pdf(pdf_path, preserve_newlines=True)
+    merged_text = extract_text_from_pdf(pdf_path, preserve_newlines=False)
+
+    # 1. 匯出乾淨 UTF-8 純文字檔（完整保留 KK 音標與題目）
+    txt_filename = os.path.splitext(os.path.basename(pdf_path))[0] + ".txt"
+    exported_txt_path = os.path.join(EXPORTED_TXT_DIR, txt_filename)
+    with open(exported_txt_path, "w", encoding="utf-8") as f:
+        f.write(f"# 來源檔案：{os.path.basename(pdf_path)}\n\n")
+        f.write(raw_lines_text)
+
+    # 2. 偵測是否包含 KK 音標字彙表
+    vocab_items = []
+    level_texts = split_text_by_levels(merged_text)
+    if level_texts:
+        for lvl in sorted(level_texts.keys()):
+            vocab_items.extend(extract_entries_from_level_text(lvl, level_texts[lvl]))
+    elif len(re.findall(r'\[[^\]]+\]', merged_text)) >= 15:
+        vocab_items.extend(extract_entries_from_level_text(3, merged_text))
+
+    # 3. 抓取全卷答案對照表
+    ans_map = extract_answer_key_map(raw_lines_text)
+
+    # 4. 解析四選一選擇題（含題幹、選項 (A)(B)(C)(D) 與就近解析）
+    choice_items = []
+    q_pattern = re.compile(
+        r'(?:^|\n)\s*(\d{1,2})\s*[.)．、]\s*(.+?)\n'
+        r'\s*[\(（]A[\)）]\s*(.+?)\s*[\(（]B[\)）]\s*(.+?)\s*'
+        r'(?:\n\s*)?[\(（]C[\)）]\s*(.+?)\s*[\(（]D[\)）]\s*(.+?)(?=\n|$)',
+        re.DOTALL
+    )
+
+    matched_q_nums = set()
+    for m in q_pattern.finditer(raw_lines_text):
+        q_num = int(m.group(1))
+        q_stem = re.sub(r'\s+', ' ', m.group(2)).strip()
+        opt_a = re.sub(r'\s+', ' ', m.group(3)).strip()
+        opt_b = re.sub(r'\s+', ' ', m.group(4)).strip()
+        opt_c = re.sub(r'\s+', ' ', m.group(5)).strip()
+        opt_d = re.sub(r'\s+', ' ', m.group(6)).strip()
+
+        if len(q_stem) < 8:
+            continue
+
+        # 往後搜尋 250 字元內是否有「答案：(X)」或「解析：...」
+        tail_snippet = raw_lines_text[m.end():m.end() + 260]
+        local_ans_m = re.search(r'(?:答案|解答|Ans)\s*[:：]?\s*[\(（]?\s*([A-D])\s*[\)）]?', tail_snippet, re.IGNORECASE)
+        ans_letter = local_ans_m.group(1).upper() if local_ans_m else ans_map.get(q_num, "")
+
+        exp_m = re.search(r'(?:解析|詳解|說明)\s*[:：]\s*(.+?)(?=\n\s*\d{1,2}\s*[.)．、]|\n\s*[\(（]A[\)）]|$)', tail_snippet, re.DOTALL)
+        exp_text = re.sub(r'\s+', ' ', exp_m.group(1)).strip() if exp_m else f"來源：{source_tag} 第 {q_num} 題"
+        if not ans_letter:
+            ans_letter = "A"
+            exp_text += "（原檔未附標準答案，預設標記 A，可於 choice_bank.txt 調整）"
+
+        cat_label = "克漏字" if q_num >= 11 and q_num <= 20 else "詞彙題"
+        choice_items.append({
+            "category": f"{source_tag}｜{cat_label}",
+            "question": q_stem,
+            "options": {"A": opt_a, "B": opt_b, "C": opt_c, "D": opt_d},
+            "answer": ans_letter,
+            "explanation": exp_text
+        })
+        matched_q_nums.add(q_num)
+
+    # 5. 解析閱讀測驗短文＋題組（偵測連續英文段落 >= 450 字元且後方緊跟多題四選一）
+    reading_items = []
+    passage_pattern = re.compile(
+        r'(?:第\s*\d+\s*至\s*\d+\s*題為題組|閱讀測驗[^\n]*)\s*\n'
+        r'([A-Za-z0-9\s,.;:\'\"()\-\—\–\n]{380,3500}?)'
+        r'(?=\n\s*\d{1,2}\s*[.)．、]\s*[A-Za-z])',
+        re.DOTALL
+    )
+    for idx_p, pm in enumerate(passage_pattern.finditer(raw_lines_text), 1):
+        passage_body = re.sub(r'\s+', ' ', pm.group(1)).strip()
+        if len(passage_body) < 350:
+            continue
+        after_passage = raw_lines_text[pm.end():pm.end() + 2500]
+        sub_qs = []
+        for sqm in q_pattern.finditer(after_passage):
+            sq_num = int(sqm.group(1))
+            sq_stem = re.sub(r'\s+', ' ', sqm.group(2)).strip()
+            sq_opts = {
+                "A": re.sub(r'\s+', ' ', sqm.group(3)).strip(),
+                "B": re.sub(r'\s+', ' ', sqm.group(4)).strip(),
+                "C": re.sub(r'\s+', ' ', sqm.group(5)).strip(),
+                "D": re.sub(r'\s+', ' ', sqm.group(6)).strip(),
+            }
+            sq_ans = ans_map.get(sq_num, "A")
+            sub_qs.append({
+                "question": sq_stem,
+                "options": sq_opts,
+                "answer": sq_ans,
+                "explanation": f"來源：{source_tag} 第 {sq_num} 題"
+            })
+            if len(sub_qs) >= 5:
+                break
+
+        if len(sub_qs) >= 2:
+            reading_items.append({
+                "title": f"{source_tag}｜閱讀題組 #{idx_p}",
+                "passage": passage_body,
+                "questions": sub_qs,
+                "vocab_notes": ""
+            })
+
+    # 6. 解析中譯英題目（偵測「中譯英」區塊中的中文句與參考英文句子）
+    trans_items = []
+    trans_sec = re.search(r'(?:中譯英|翻譯題)(.+?)(?=英文作文|第貳部分|寫作測驗|$)', raw_lines_text, re.DOTALL)
+    if trans_sec:
+        sec_text = trans_sec.group(1)
+        # 尋找「1. 中文句子」以及下方可能出現的「參考答案 / 範文：英文句子」
+        for tm in re.finditer(r'(?:^|\n)\s*[12]\s*[.)．、]\s*([^\n]{8,120}[\u4e00-\u9fff][^\n]{2,120})', sec_text):
+            chi_line = tm.group(1).strip()
+            after_t = sec_text[tm.end():tm.end() + 300]
+            ref_m = re.search(r'(?:參考答案|範文|解答|Ans)?\s*[:：]?\s*([A-Z][A-Za-z0-9\s,;:\'\"\-]{15,220}[.?!])', after_t)
+            if ref_m:
+                ref_en = re.sub(r'\s+', ' ', ref_m.group(1)).strip()
+                # 自動萃取長度 >= 5 的實詞作為檢測關鍵字
+                kws = list(dict.fromkeys(re.findall(r'\b[a-zA-Z]{5,}\b', ref_en)))[:6]
+                trans_items.append({
+                    "topic": f"{source_tag}｜中譯英",
+                    "chinese": chi_line,
+                    "reference": ref_en,
+                    "keywords": kws,
+                    "grammar_tip": f"來源：{source_tag}"
+                })
+
+    return {
+        "exported_txt": exported_txt_path,
+        "vocab": vocab_items,
+        "choice": choice_items,
+        "reading": reading_items,
+        "translation": trans_items
+    }
+
+
+def run_batch_pdf_import(cached_vocab_entries):
+    """主選單選項 5：一鍵批量掃描並匯入資料夾內所有學測英文 PDF"""
+    print(f"\n{LINE_THICK}")
+    print(f"  {c_text('📂 批量匯入所有學測英文 PDF 到文字檔', Colors.CYAN, Colors.BOLD)}")
+    print(LINE_THIN)
+    print(f"  預設掃描資料夾：{c_text(BASE_DIR, Colors.WHITE)}")
+    print(f"  純文字備份目錄：{c_text('imported_pdfs_txt/', Colors.GREEN)}")
+    print(LINE_THIN)
+
+    custom_dir = input("輸入 PDF 資料夾路徑（直接按 Enter 掃描目前資料夾，q 返回）：").strip()
+    if custom_dir.lower() == "q":
+        return cached_vocab_entries
+
+    target_dir = custom_dir if custom_dir else BASE_DIR
+    if not os.path.isdir(target_dir):
+        print(f"  {c_text(f'❌ 找不到資料夾：{target_dir}', Colors.RED, Colors.BOLD)}")
+        return cached_vocab_entries
+
+    pdf_files = sorted([
+        os.path.join(target_dir, f)
+        for f in os.listdir(target_dir)
+        if f.lower().endswith(".pdf")
+    ])
+
+    if not pdf_files:
+        print(f"  {c_text('⚠️ 該資料夾內沒有找到任何 .pdf 檔案！', Colors.YELLOW)}")
+        return cached_vocab_entries
+
+    print(f"\n  找到 {c_text(str(len(pdf_files)), Colors.GREEN, Colors.BOLD)} 份 PDF 檔案：")
+    for idx, p in enumerate(pdf_files, 1):
+        print(f"    {idx}. {os.path.basename(p)}")
+
+    force_all = input("\n是否強制重新解析已匯入過的 PDF？(y 全部重匯 / Enter 僅匯入新檔)：").strip().lower() == "y"
+
+    import_log = load_import_log()
+
+    # 載入既有四大題庫以便去重合併
+    master_vocab = get_master_vocab(cached_vocab_entries) or []
+    vocab_seen = {(x["level"], x["eng_lower"]) for x in master_vocab}
+
+    choice_bank = load_jsonl_bank(CHOICE_BANK_FILE, DEFAULT_CHOICE_QUESTIONS)
+    choice_seen = {x["question"].strip() for x in choice_bank}
+
+    reading_bank = load_jsonl_bank(READING_BANK_FILE, DEFAULT_READING_PASSAGES)
+    reading_seen = {x["passage"][:80].strip() for x in reading_bank}
+
+    trans_bank = load_jsonl_bank(TRANSLATION_BANK_FILE, DEFAULT_TRANSLATION_QUESTIONS)
+    trans_seen = {x["chinese"].strip() for x in trans_bank}
+
+    total_new_vocab = 0
+    total_new_choice = 0
+    total_new_reading = 0
+    total_new_trans = 0
+    processed_count = 0
+
+    for pdf_path in pdf_files:
+        fname = os.path.basename(pdf_path)
+        source_tag = os.path.splitext(fname)[0]
+        fhash = compute_file_hash(pdf_path)
+
+        if not force_all and fname in import_log and import_log[fname] == fhash:
+            print(f"\n  {c_text('⏭️ 略過（已匯入）：', Colors.DIM)}{fname}")
+            continue
+
+        print(f"\n  {c_text('⏳ 正在解析並轉存文字檔：', Colors.YELLOW)}{c_text(fname, Colors.WHITE, Colors.BOLD)}")
+        parsed = parse_exam_pdf_into_banks(pdf_path, source_tag)
+
+        new_v = 0
+        for item in parsed["vocab"]:
+            key = (item["level"], item["eng_lower"])
+            if key not in vocab_seen:
+                vocab_seen.add(key)
+                master_vocab.append(item)
+                new_v += 1
+
+        new_c = 0
+        for item in parsed["choice"]:
+            key = item["question"].strip()
+            if key not in choice_seen:
+                choice_seen.add(key)
+                choice_bank.append(item)
+                new_c += 1
+
+        new_r = 0
+        for item in parsed["reading"]:
             key = ite_raw}"
 
         chi_prepared = re.sub(r'\(\d+\)', ';', chi_raw)
