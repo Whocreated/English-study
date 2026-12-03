@@ -75,12 +75,10 @@ def extract_text_from_pdf(pdf_path):
             s = ln.strip()
             if not s:
                 continue
-            # 過濾純頁碼（例如 "- 12 -" 或 "12"）
             if re.fullmatch(r'[-–—\s]*\d{1,3}[-–—\s]*', s):
                 continue
             cleaned_lines.append(s)
 
-        # 將同頁各行無縫合併：中文接中文不留空白，英文接英文留空白
         merged = ""
         for s in cleaned_lines:
             if not merged:
@@ -126,7 +124,6 @@ def extract_entries_from_level_text(level_num, raw_level_text):
     """
     clean_text = re.sub(r'\s+', ' ', raw_level_text).strip()
 
-    # 找出所有「英文詞頭 + [KK音標]」的位置作為錨點
     anchor_pattern = re.compile(
         r'(?:^|(?<=[\u4e00-\u9fff；;、,，\)）\]】]))\s*'
         r'([a-zA-Z][a-zA-Z0-9\s/().\'-]{0,38}?)\s*'
@@ -143,7 +140,6 @@ def extract_entries_from_level_text(level_num, raw_level_text):
         chi_end = anchors[i + 1].start() if i + 1 < len(anchors) else len(clean_text)
         chi_raw = clean_chinese_text(clean_text[chi_start:chi_end])
 
-        # 清理英文詞頭前可能殘留的括號碎片（如 "(auto automobile" -> "automobile"）
         if eng_raw.count('(') > eng_raw.count(')'):
             eng_raw = eng_raw.split('(')[-1].strip()
         eng_tail = re.search(r'([a-zA-Z][a-zA-Z0-9\s/().\'-]*)$', eng_raw)
@@ -187,7 +183,7 @@ def save_vocab_to_txt(entries, filepath=VOCAB_TXT_FILE):
 
 
 def load_vocab_from_txt(filepath=VOCAB_TXT_FILE):
-    """從 vocab.txt 秒速載入字庫（若偵測到舊版截斷殘留如 complaint -> n. 抱，回傳 None 觸發自動重建）"""
+    """從 vocab.txt 秒速載入字庫"""
     if not os.path.exists(filepath):
         return None
     entries = []
@@ -205,7 +201,6 @@ def load_vocab_from_txt(filepath=VOCAB_TXT_FILE):
             kk_raw = parts[2]
             chi_raw = " | ".join(parts[3:])
 
-            # 自動檢測舊版雙欄切割導致的截斷異常（例如 complaint 只有 "n. 抱"）
             if eng_raw.lower() == "complaint" and len(chi_raw) <= 5:
                 return None
 
@@ -223,7 +218,7 @@ def load_vocab_from_txt(filepath=VOCAB_TXT_FILE):
 def get_master_vocab(cached_entries, force_rebuild_from_pdf=False):
     """
     優先從記憶體快取或 vocab.txt 載入完整單字庫；
-    若 vocab.txt 不存在（或偵測到舊版截斷壞檔），則自動重新解析 PDF 並匯出 vocab.txt。
+    若 vocab.txt 不存在，則自動重新解析 PDF 並匯出 vocab.txt。
     """
     if cached_entries is not None and not force_rebuild_from_pdf:
         return cached_entries
@@ -314,6 +309,275 @@ def build_quiz_data_from_entries(entries, include_pos=True):
         for v in eng_variants:
             if v not in word_details:
                 word_details[v] = {
+                    "level": lvl,
+                    "display": eng_raw,
+                    "kk": kk_raw,
+                    "chi": chi_raw
+                }
+            elif chi_raw not in word_details[v]["chi"]:
+                word_details[v]["chi"] += f" | {chi_raw}"
+
+        chi_prepared = re.sub(r'\(\d+\)', ';', chi_raw)
+        tokens = pos_token_pattern.split(chi_prepared)
+        current_pos = ""
+
+        for token in tokens:
+            token = token.strip()
+            if not token:
+                continue
+            if pos_token_pattern.fullmatch(token):
+                current_pos = token.lower()
+                if not current_pos.endswith('.'):
+                    current_pos += '.'
+            else:
+                meanings = split_outside_parens(token)
+                for m in meanings:
+                    m_clean = re.sub(r'^[\(（【\[][^\)\）\]】]+[\)）】\]]\s*', '', m.strip()).strip()
+                    m_clean = re.sub(r'\s*[\(（][^\)\）]*$', '', m_clean).strip()
+                    m_clean = m_clean.strip("()（）[]【】;；、,，. ")
+                    if len(m_clean) >= 1 and re.search(r'[\u4e00-\u9fff]', m_clean):
+                        if include_pos and current_pos:
+                            prompt_text = f"({current_pos}) {m_clean}"
+                        else:
+                            prompt_text = m_clean
+
+                        for v in eng_variants:
+                            if v not in grouped[prompt_text]:
+                                grouped[prompt_text].append(v)
+
+    quiz_data = [(eng_list, chi) for chi, eng_list in grouped.items()]
+    return quiz_data, word_details
+
+
+def parse_selected_levels(all_entries, selected_levels, include_pos=True):
+    """
+    先以全字庫 (Level 1-6) 合併所有同義詞群組，再篩選出「至少有一個同義詞屬於所選 Level」的題目。
+    這樣即使只選 Level 1-2 測驗，作答時輸入 Level 3-6 的正確同義單字也能通過判定！
+    """
+    level_set = set(selected_levels)
+    full_quiz_data, full_word_details = build_quiz_data_from_entries(all_entries, include_pos=include_pos)
+
+    filtered_quiz_data = []
+    for eng_list, chi in full_quiz_data:
+        if any(full_word_details.get(w, {}).get("level") in level_set for w in eng_list):
+            filtered_quiz_data.append((eng_list, chi))
+
+    return filtered_quiz_data, full_word_details
+
+
+# ================= 錯題本讀寫管理模組 =================
+
+def is_corrupted_prompt(chi):
+    """偵測舊版 PDF 解析 Bug 產生的截斷或黏連壞題"""
+    if "[" in chi and "]" in chi:
+        return True
+    core = re.sub(r'^\([a-zA-Z.]+\)\s*', '', chi).strip()
+    if core.startswith("常與 ") or core.endswith("】") or "【" in core:
+        return True
+    if len(core) == 1 and re.match(r'[\u4e00-\u9fff]', core):
+        return True
+    return False
+
+
+def load_wrong_book(filepath=WRONG_WORDS_FILE):
+    """從 wrong_words.txt 讀取既有錯題（並自動清理舊版截斷產生的異常題目）"""
+    if not os.path.exists(filepath):
+        return {}, {}
+
+    wrong_map = {}
+    details_map = {}
+    cleaned_any = False
+
+    with open(filepath, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+                chi = record["chi"]
+                if is_corrupted_prompt(chi):
+                    cleaned_any = True
+                    continue
+                wrong_map[chi] = {
+                    "eng_list": record["eng_list"],
+                    "streak": record.get("streak", 0)
+                }
+                for w, info in record["details"].items():
+                    details_map[w] = info
+            except (json.JSONDecodeError, KeyError):
+                continue
+
+    if cleaned_any:
+        save_wrong_book(wrong_map, details_map, filepath)
+
+    return wrong_map, details_map
+
+
+def save_wrong_book(wrong_map, details_map, filepath=WRONG_WORDS_FILE):
+    """將最新錯題本與累計答對進度寫回 wrong_words.txt"""
+    with open(filepath, "w", encoding="utf-8") as f:
+        for chi, data in wrong_map.items():
+            eng_list = data["eng_list"]
+            record = {
+                "chi": chi,
+                "eng_list": eng_list,
+                "streak": data.get("streak", 0),
+                "details": {w: details_map[w] for w in eng_list if w in details_map}
+            }
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def add_or_reset_wrong_book(new_wrong_items, word_details, filepath=WRONG_WORDS_FILE):
+    """將本次答錯的題目加入錯題本；若原本已在錯題本內，答對次數歸零"""
+    if not new_wrong_items:
+        return
+    wrong_map, details_map = load_wrong_book(filepath)
+    for eng_list, chi in new_wrong_items:
+        wrong_map[chi] = {
+            "eng_list": eng_list,
+            "streak": 0
+        }
+        for w in eng_list:
+            if w in word_details:
+                details_map[w] = word_details[w]
+    save_wrong_book(wrong_map, details_map, filepath)
+
+
+def update_wrong_book_progress(correct_chis, filepath=WRONG_WORDS_FILE):
+    """錯題複習測驗中，更新答對題目的累計次數，達標則移除"""
+    if not correct_chis:
+        return [], []
+
+    wrong_map, details_map = load_wrong_book(filepath)
+    graduated = []
+    progressed = []
+
+    for chi in correct_chis:
+        if chi in wrong_map:
+            new_streak = wrong_map[chi].get("streak", 0) + 1
+            if new_streak >= REQUIRED_CORRECT_COUNT:
+                wrong_map.pop(chi)
+                graduated.append(chi)
+            else:
+                wrong_map[chi]["streak"] = new_streak
+                progressed.append((chi, new_streak))
+
+    save_wrong_book(wrong_map, details_map, filepath)
+    return graduated, progressed
+
+
+# ================= 統一彩色排版格式化工具 =================
+
+def format_word_card(word, word_details, indent="   ", eng_color=Colors.CYAN):
+    """將單字排版為彩色易讀格式：[Level] 單字(彩色粗體) KK音標(洋紅) 完整釋義"""
+    if word not in word_details:
+        return f"{indent}• {c_text(word, eng_color, Colors.BOLD)}"
+    info = word_details[word]
+    lvl_val = info.get("level", "")
+    raw_tag = f"[L{lvl_val}] " if isinstance(lvl_val, int) else (f"[{lvl_val}] " if lvl_val else "")
+    lvl_tag = c_text(raw_tag, Colors.BLUE, Colors.BOLD) if raw_tag else ""
+    eng_part = c_text(info["display"], eng_color, Colors.BOLD)
+    kk_part = f"  {c_text(info['kk'], Colors.MAGENTA)}" if info.get("kk") else ""
+    return f"{indent}• {lvl_tag}{eng_part}{kk_part}\n{indent}  {info['chi']}"
+
+
+def format_word_list_block(eng_list, word_details, indent="   ", eng_color=Colors.CYAN):
+    """多筆同義詞垂直整齊排列"""
+    return "\n".join([format_word_card(w, word_details, indent, eng_color) for w in eng_list])
+
+
+# ================= 模式 3：單字／中文查詢字典模組 =================
+
+def run_dictionary_mode(dict_entries):
+    """模式 3 互動查詢介面"""
+    print(f"\n{LINE_THICK}")
+    print(f"  {c_text('📖 模式 3：學測單字庫即時查詢', Colors.CYAN, Colors.BOLD)}")
+    print(f"  {c_text('💡 輸入中英文查詢（輸入 q 返回主選單）', Colors.DIM)}")
+    print(LINE_THICK)
+
+    while True:
+        query = input(f"\n{c_text('請輸入查詢關鍵字：', Colors.BOLD)}").strip()
+        if not query:
+            continue
+        if query.lower() in ("q", "quit"):
+            print(c_text("返回主選單...", Colors.DIM))
+            break
+
+        q_lower = query.lower()
+        exact_matches = []
+        partial_matches = []
+
+        for item in dict_entries:
+            variants = [
+                re.sub(r'\(\d+\)|\([a-zA-Z]+\)', '', v).strip()
+                for v in item["eng_lower"].split('/')
+            ]
+            if q_lower in variants:
+                exact_matches.append(item)
+            elif q_lower in item["eng_lower"] or query in item["chi"]:
+                partial_matches.append(item)
+
+        if not exact_matches and not partial_matches:
+            print(f"  {c_text(f'❌ 找不到與「{query}」相關的單字。', Colors.RED)}")
+            continue
+
+        if exact_matches:
+            print(f"\n  {c_text(f'🎯 完全符合「{query}」（共 {len(exact_matches)} 筆）：', Colors.GREEN, Colors.BOLD)}")
+            print(f"  {LINE_THIN}")
+            for item in exact_matches:
+                lvl_s = c_text(f"[L{item['level']}]", Colors.BLUE, Colors.BOLD)
+                eng_s = c_text(item["display"], Colors.CYAN, Colors.BOLD)
+                kk_s = c_text(item["kk"], Colors.MAGENTA)
+                print(f"  {lvl_s} {eng_s}  {kk_s}")
+                print(f"       {item['chi']}")
+
+        if partial_matches:
+            show_limit = 15
+            extra_note = f"（前 {show_limit} 筆）" if len(partial_matches) > show_limit else ""
+            print(f"\n  {c_text(f'🔍 相關字詞（共 {len(partial_matches)} 筆{extra_note}）：', Colors.YELLOW, Colors.BOLD)}")
+            print(f"  {LINE_THIN}")
+            for item in partial_matches[:show_limit]:
+                lvl_s = c_text(f"[L{item['level']}]", Colors.BLUE)
+                eng_s = c_text(item["display"], Colors.CYAN, Colors.BOLD)
+                kk_s = c_text(item["kk"], Colors.MAGENTA)
+                print(f"  {lvl_s} {eng_s} {kk_s} -> {item['chi']}")
+
+
+# ================= 模式 4：錯題本複習單字瀏覽／字卡模組 =================
+
+def run_wrong_book_review_mode():
+    """模式 4：瀏覽錯題本、字卡遮罩背誦、關鍵字篩選或手動移除已熟記單字"""
+    while True:
+        wrong_map, wrong_details = load_wrong_book()
+        if not wrong_map:
+            print(f"\n{c_text('🎉 目前錯題本是空的！沒有需要複習的錯題。', Colors.GREEN, Colors.BOLD)}")
+            return
+
+        items = list(wrong_map.items())
+
+        print(f"\n{LINE_THICK}")
+        print(f"  {c_text(f'📚 模式 4：錯題本複習（共 {len(items)} 題）', Colors.CYAN, Colors.BOLD)}")
+        print(LINE_THIN)
+        print(format_menu_item("1", "完整列表總覽", "含音標、完整釋義與進度", keywords=["完整列表總覽"]))
+        print(format_menu_item("2", "字卡默背模式", "看中文回想，按 Enter 看答案", keywords=["字卡默背模式", "Enter"]))
+        print(format_menu_item("3", "搜尋錯題本", "中英文關鍵字篩選", keywords=["搜尋錯題本"]))
+        print(format_menu_item("4", "手動移除已背熟的錯題", keywords=["手動移除"]))
+        print(format_menu_item("q", "返回主選單", keywords=["返回主選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
+        print(LINE_THICK)
+
+        sub_choice = input("請選擇複習方式 (1 / 2 / 3 / 4 / q)：").strip().lower()
+
+        if sub_choice in ("q", "quit"):
+            break
+
+        if sub_choice == "1" or sub_choice == "":
+            print(f"\n{LINE_THICK}")
+            print(f"  {c_text(f'📖 錯題本清單（答對 {REQUIRED_CORRECT_COUNT} 次自動畢業）', Colors.CYAN, Colors.BOLD)}")
+            print(LINE_THICK)
+            for idx, (chi, data) in enumerate(items, 1):
+                streak = data.get("streak", 0)
+              word_details[v] = {
                     "level": lvl,
                     "display": eng_raw,
                     "kk": kk_raw,
