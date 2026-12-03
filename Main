@@ -5,6 +5,9 @@ import re
 from collections import defaultdict
 from pypdf import PdfReader
 
+# 啟用 Windows / VS Code 終端機 ANSI 色彩支援
+os.system("")
+
 # 自動鎖定 1.py 所在的資料夾 (d:\vscode\english)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PDF_FILE = os.path.join(BASE_DIR, "大考中心詞彙表 Level 1-6.pdf")
@@ -12,8 +15,46 @@ WRONG_WORDS_FILE = os.path.join(BASE_DIR, "wrong_words.txt")
 CUSTOM_WORDS_FILE = os.path.join(BASE_DIR, "custom_words.txt")
 REQUIRED_CORRECT_COUNT = 2  # 錯題本需累計答對幾次才移除
 
-LINE_THICK = "=" * 56
-LINE_THIN = "-" * 56
+
+class Colors:
+    """終端機 ANSI 顏色代碼"""
+    RESET = "\033[0m"
+    BOLD = "\033[1m"
+    DIM = "\033[2m"
+
+    RED = "\033[91m"
+    GREEN = "\033[92m"
+    YELLOW = "\033[93m"
+    BLUE = "\033[94m"
+    MAGENTA = "\033[95m"
+    CYAN = "\033[96m"
+    WHITE = "\033[97m"
+
+
+def c_text(text, *styles):
+    """為文字套用顏色與粗體樣式"""
+    return f"{''.join(styles)}{text}{Colors.RESET}"
+
+
+def format_menu_item(key, title, desc="", keywords=None, base_color=Colors.CYAN, kw_styles=(Colors.WHITE, Colors.BOLD)):
+    """
+    整行選項統一為 base_color（亮青色），
+    並將指定的 keywords 標示為亮白粗體，標示完畢後自動恢復 base_color。
+    """
+    full_line = f"{key}. {title}（{desc}）" if desc else f"{key}. {title}"
+    kw_prefix = "".join(kw_styles)
+
+    if keywords:
+        # 依長度由長到短排序，避免短關鍵字搶先替換長關鍵字
+        sorted_kws = sorted(set(k for k in keywords if k), key=len, reverse=True)
+        for kw in sorted_kws:
+            full_line = full_line.replace(kw, f"{Colors.RESET}{kw_prefix}{kw}{Colors.RESET}{base_color}")
+
+    return f"  {base_color}{full_line}{Colors.RESET}"
+
+
+LINE_THICK = c_text("=" * 56, Colors.CYAN, Colors.BOLD)
+LINE_THIN = c_text("-" * 56, Colors.DIM)
 
 
 def extract_text_from_pdf(pdf_path):
@@ -52,12 +93,12 @@ def get_cached_levels(cached_level_texts):
         pdfs = [f for f in os.listdir(BASE_DIR) if f.lower().endswith(".pdf")]
         if pdfs:
             target_pdf = os.path.join(BASE_DIR, pdfs[0])
-            print(f"\n自動偵測到 PDF 檔案：{pdfs[0]}")
+            print(f"\n{c_text(f'自動偵測到 PDF 檔案：{pdfs[0]}', Colors.CYAN)}")
         else:
-            print(f"\n❌ 在 {BASE_DIR} 找不到任何 PDF 檔案，請確認檔案位置。")
+            print(f"\n{c_text(f'❌ 在 {BASE_DIR} 找不到任何 PDF 檔案，請確認檔案位置。', Colors.RED, Colors.BOLD)}")
             return None
 
-    print("\n正在讀取與整理 PDF 單字庫（僅首次載入需稍候）...")
+    print(f"\n{c_text('正在讀取與整理 PDF 單字庫（僅首次載入需稍候）...', Colors.YELLOW)}")
     raw_text = extract_text_from_pdf(target_pdf)
     return split_text_by_levels(raw_text)
 
@@ -271,22 +312,24 @@ def update_wrong_book_progress(correct_chis, filepath=WRONG_WORDS_FILE):
     return graduated, progressed
 
 
-# ================= 統一排版格式化工具 =================
+# ================= 統一彩色排版格式化工具 =================
 
-def format_word_card(word, word_details, indent="   "):
-    """將單字排版為整齊易讀的格式：單字 KK音標 [Level] 完整釋義"""
+def format_word_card(word, word_details, indent="   ", eng_color=Colors.CYAN):
+    """將單字排版為彩色易讀格式：[Level] 單字(彩色粗體) KK音標(洋紅) 完整釋義"""
     if word not in word_details:
-        return f"{indent}• {word}"
+        return f"{indent}• {c_text(word, eng_color, Colors.BOLD)}"
     info = word_details[word]
     lvl_val = info.get("level", "")
-    lvl_tag = f"[L{lvl_val}] " if isinstance(lvl_val, int) else (f"[{lvl_val}] " if lvl_val else "")
-    kk_part = f"  {info['kk']}" if info.get("kk") else ""
-    return f"{indent}• {lvl_tag}{info['display']}{kk_part}  {info['chi']}"
+    raw_tag = f"[L{lvl_val}] " if isinstance(lvl_val, int) else (f"[{lvl_val}] " if lvl_val else "")
+    lvl_tag = c_text(raw_tag, Colors.BLUE, Colors.BOLD) if raw_tag else ""
+    eng_part = c_text(info["display"], eng_color, Colors.BOLD)
+    kk_part = f"  {c_text(info['kk'], Colors.MAGENTA)}" if info.get("kk") else ""
+    return f"{indent}• {lvl_tag}{eng_part}{kk_part}  {info['chi']}"
 
 
-def format_word_list_block(eng_list, word_details, indent="   "):
+def format_word_list_block(eng_list, word_details, indent="   ", eng_color=Colors.CYAN):
     """多筆同義詞垂直整齊排列"""
-    return "\n".join([format_word_card(w, word_details, indent) for w in eng_list])
+    return "\n".join([format_word_card(w, word_details, indent, eng_color) for w in eng_list])
 
 
 # ================= 模式 3：單字／中文查詢字典模組 =================
@@ -302,16 +345,16 @@ def build_dictionary_index(level_texts):
 def run_dictionary_mode(dict_entries):
     """模式 3 互動查詢介面"""
     print(f"\n{LINE_THICK}")
-    print("  📖 模式 3：學測單字庫即時查詢")
-    print("  💡 輸入英文單字或中文關鍵字即可查詢（輸入 q 返回主選單）")
+    print(f"  {c_text('📖 模式 3：學測單字庫即時查詢', Colors.CYAN, Colors.BOLD)}")
+    print(f"  {c_text('💡 輸入英文單字或中文關鍵字即可查詢（輸入 q 返回主選單）', Colors.DIM)}")
     print(LINE_THICK)
 
     while True:
-        query = input("\n請輸入查詢關鍵字：").strip()
+        query = input(f"\n{c_text('請輸入查詢關鍵字：', Colors.BOLD)}").strip()
         if not query:
             continue
         if query.lower() in ("q", "quit"):
-            print("返回主選單...")
+            print(c_text("返回主選單...", Colors.DIM))
             break
 
         q_lower = query.lower()
@@ -329,23 +372,29 @@ def run_dictionary_mode(dict_entries):
                 partial_matches.append(item)
 
         if not exact_matches and not partial_matches:
-            print(f"  ❌ 在大考中心 Level 1-6 字彙表中找不到與「{query}」相關的單字。")
+            print(f"  {c_text(f'❌ 在大考中心 Level 1-6 字彙表中找不到與「{query}」相關的單字。', Colors.RED)}")
             continue
 
         if exact_matches:
-            print(f"\n  🎯 完全符合「{query}」（共 {len(exact_matches)} 筆）：")
+            print(f"\n  {c_text(f'🎯 完全符合「{query}」（共 {len(exact_matches)} 筆）：', Colors.GREEN, Colors.BOLD)}")
             print(f"  {LINE_THIN}")
             for item in exact_matches:
-                print(f"  [Level {item['level']}] {item['display']}  {item['kk']}")
+                lvl_s = c_text(f"[Level {item['level']}]", Colors.BLUE, Colors.BOLD)
+                eng_s = c_text(item["display"], Colors.CYAN, Colors.BOLD)
+                kk_s = c_text(item["kk"], Colors.MAGENTA)
+                print(f"  {lvl_s} {eng_s}  {kk_s}")
                 print(f"            {item['chi']}")
 
         if partial_matches:
             show_limit = 15
             extra_note = f"（僅顯示前 {show_limit} 筆）" if len(partial_matches) > show_limit else ""
-            print(f"\n  🔍 相關字詞（共 {len(partial_matches)} 筆{extra_note}）：")
+            print(f"\n  {c_text(f'🔍 相關字詞（共 {len(partial_matches)} 筆{extra_note}）：', Colors.YELLOW, Colors.BOLD)}")
             print(f"  {LINE_THIN}")
             for item in partial_matches[:show_limit]:
-                print(f"  [Level {item['level']}] {item['display']}  {item['kk']}  ->  {item['chi']}")
+                lvl_s = c_text(f"[Level {item['level']}]", Colors.BLUE)
+                eng_s = c_text(item["display"], Colors.CYAN, Colors.BOLD)
+                kk_s = c_text(item["kk"], Colors.MAGENTA)
+                print(f"  {lvl_s} {eng_s}  {kk_s}  ->  {item['chi']}")
 
 
 # ================= 模式 4：錯題本複習單字瀏覽／字卡模組 =================
@@ -355,19 +404,19 @@ def run_wrong_book_review_mode():
     while True:
         wrong_map, wrong_details = load_wrong_book()
         if not wrong_map:
-            print("\n🎉 目前錯題本 (wrong_words.txt) 是空的！沒有需要複習的錯題。")
+            print(f"\n{c_text('🎉 目前錯題本 (wrong_words.txt) 是空的！沒有需要複習的錯題。', Colors.GREEN, Colors.BOLD)}")
             return
 
         items = list(wrong_map.items())
 
         print(f"\n{LINE_THICK}")
-        print(f"  📚 模式 4：錯題本單字複習（目前共 {len(items)} 題）")
+        print(f"  {c_text(f'📚 模式 4：錯題本單字複習（目前共 {len(items)} 題）', Colors.CYAN, Colors.BOLD)}")
         print(LINE_THIN)
-        print("  1. 完整列表總覽（顯示所有錯題、KK音標、完整釋義與進度）")
-        print("  2. 字卡默背模式（先看中文自己回想，按 Enter 揭曉英文答案）")
-        print("  3. 搜尋錯題本（輸入中文或英文關鍵字篩選）")
-        print("  4. 手動移除已背熟的錯題")
-        print("  q. 返回主選單")
+        print(format_menu_item("1", "完整列表總覽", "顯示所有錯題、KK音標、完整釋義與進度", keywords=["完整列表總覽", "KK音標", "完整釋義"]))
+        print(format_menu_item("2", "字卡默背模式", "先看中文自己回想，按 Enter 揭曉英文答案", keywords=["字卡默背模式", "Enter"]))
+        print(format_menu_item("3", "搜尋錯題本", "輸入中文或英文關鍵字篩選", keywords=["搜尋錯題本", "關鍵字篩選"]))
+        print(format_menu_item("4", "手動移除已背熟的錯題", keywords=["手動移除"]))
+        print(format_menu_item("q", "返回主選單", keywords=["返回主選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
         print(LINE_THICK)
 
         sub_choice = input("請選擇複習方式 (1 / 2 / 3 / 4 / q)：").strip().lower()
@@ -377,29 +426,35 @@ def run_wrong_book_review_mode():
 
         if sub_choice == "1" or sub_choice == "":
             print(f"\n{LINE_THICK}")
-            print(f"  📖 錯題本完整清單（累計答對 {REQUIRED_CORRECT_COUNT} 次自動畢業）")
+            print(f"  {c_text(f'📖 錯題本完整清單（累計答對 {REQUIRED_CORRECT_COUNT} 次自動畢業）', Colors.CYAN, Colors.BOLD)}")
             print(LINE_THICK)
             for idx, (chi, data) in enumerate(items, 1):
                 streak = data.get("streak", 0)
-                print(f"\n  [{idx:02d}] 題目：{chi}   (熟練進度：{streak}/{REQUIRED_CORRECT_COUNT})")
-                print(format_word_list_block(data["eng_list"], wrong_details, indent="       "))
+                idx_s = c_text(f"[{idx:02d}]", Colors.BLUE, Colors.BOLD)
+                chi_s = c_text(chi, Colors.YELLOW, Colors.BOLD)
+                prog_s = c_text(f"(熟練進度：{streak}/{REQUIRED_CORRECT_COUNT})", Colors.MAGENTA)
+                print(f"\n  {idx_s} 題目：{chi_s}   {prog_s}")
+                print(format_word_list_block(data["eng_list"], wrong_details, indent="       ", eng_color=Colors.GREEN))
             print(f"\n{LINE_THICK}")
-            input("按 Enter 鍵返回上一層...")
+            input(c_text("按 Enter 鍵返回上一層...", Colors.DIM))
 
         elif sub_choice == "2":
             deck = items[:]
             random.shuffle(deck)
             print(f"\n{LINE_THICK}")
-            print(f"  🗂️  字卡默背模式（共 {len(deck)} 張，按 Enter 翻面，輸入 q 提早結束）")
+            print(f"  {c_text(f'🗂️  字卡默背模式（共 {len(deck)} 張，按 Enter 翻面，輸入 q 提早結束）', Colors.CYAN, Colors.BOLD)}")
             print(LINE_THICK)
             for idx, (chi, data) in enumerate(deck, 1):
                 streak = data.get("streak", 0)
-                print(f"\n  卡片 ({idx}/{len(deck)})  [進度 {streak}/{REQUIRED_CORRECT_COUNT}]")
-                cmd = input(f"  中文題目：{chi}   👉 按 Enter 看答案：").strip().lower()
+                card_tag = c_text(f"卡片 ({idx}/{len(deck)})", Colors.BLUE, Colors.BOLD)
+                prog_tag = c_text(f"[進度 {streak}/{REQUIRED_CORRECT_COUNT}]", Colors.MAGENTA)
+                print(f"\n  {card_tag}  {prog_tag}")
+                chi_s = c_text(chi, Colors.YELLOW, Colors.BOLD)
+                cmd = input(f"  中文題目：{chi_s}   {c_text('👉 按 Enter 看答案：', Colors.DIM)}").strip().lower()
                 if cmd in ("q", "quit"):
-                    print("  ⏹️ 結束字卡複習。")
+                    print(f"  {c_text('⏹️ 結束字卡複習。', Colors.YELLOW)}")
                     break
-                print(format_word_list_block(data["eng_list"], wrong_details, indent="     "))
+                print(format_word_list_block(data["eng_list"], wrong_details, indent="     ", eng_color=Colors.GREEN))
                 print(f"  {LINE_THIN}")
 
         elif sub_choice == "3":
@@ -416,23 +471,28 @@ def run_wrong_book_review_mode():
                 if kw in chi.lower() or kw in eng_joined or kw in detail_joined:
                     found += 1
                     streak = data.get("streak", 0)
-                    print(f"  [{idx:02d}] 題目：{chi}   (熟練進度：{streak}/{REQUIRED_CORRECT_COUNT})")
-                    print(format_word_list_block(data["eng_list"], wrong_details, indent="       "))
+                    idx_s = c_text(f"[{idx:02d}]", Colors.BLUE, Colors.BOLD)
+                    chi_s = c_text(chi, Colors.YELLOW, Colors.BOLD)
+                    prog_s = c_text(f"(熟練進度：{streak}/{REQUIRED_CORRECT_COUNT})", Colors.MAGENTA)
+                    print(f"  {idx_s} 題目：{chi_s}   {prog_s}")
+                    print(format_word_list_block(data["eng_list"], wrong_details, indent="       ", eng_color=Colors.GREEN))
                     print()
             if found == 0:
-                print(f"  ❌ 錯題本中找不到包含「{kw}」的紀錄。")
+                print(f"  {c_text(f'❌ 錯題本中找不到包含「{kw}」的紀錄。', Colors.RED)}")
             else:
-                print(f"  共找到 {found} 筆符合的錯題。")
+                print(f"  {c_text(f'共找到 {found} 筆符合的錯題。', Colors.GREEN)}")
             print(LINE_THIN)
-            input("按 Enter 鍵返回上一層...")
+            input(c_text("按 Enter 鍵返回上一層...", Colors.DIM))
 
         elif sub_choice == "4":
             print(f"\n{LINE_THIN}")
-            print("  🗑️  手動移除錯題（請對照左側編號）")
+            print(f"  {c_text('🗑️  手動移除錯題（請對照左側編號）', Colors.YELLOW, Colors.BOLD)}")
             print(LINE_THIN)
             for idx, (chi, data) in enumerate(items, 1):
-                eng_str = " / ".join(data["eng_list"])
-                print(f"  [{idx:02d}] {chi:<18} ->  {eng_str}  [進度 {data.get('streak', 0)}/{REQUIRED_CORRECT_COUNT}]")
+                eng_str = c_text(" / ".join(data["eng_list"]), Colors.CYAN)
+                idx_s = c_text(f"[{idx:02d}]", Colors.BLUE, Colors.BOLD)
+                prog_s = c_text(f"[進度 {data.get('streak', 0)}/{REQUIRED_CORRECT_COUNT}]", Colors.MAGENTA)
+                print(f"  {idx_s} {chi:<18} ->  {eng_str}  {prog_s}")
             print(LINE_THIN)
             del_input = input("請輸入要移除的題號（可用逗號分隔多個，例如 1,3，或輸入 q 取消）：").strip().lower()
             if del_input in ("q", "quit") or not del_input:
@@ -451,11 +511,11 @@ def run_wrong_book_review_mode():
 
             if removed_chis:
                 save_wrong_book(wrong_map, wrong_details)
-                print(f"  ✅ 已從錯題本移除 {len(removed_chis)} 題：{', '.join(removed_chis)}")
+                print(f"  {c_text(f'✅ 已從錯題本移除 {len(removed_chis)} 題：{', '.join(removed_chis)}', Colors.GREEN, Colors.BOLD)}")
             else:
-                print("  ⚠️ 未移除任何題目，請確認輸入的題號是否正確。")
+                print(f"  {c_text('⚠️ 未移除任何題目，請確認輸入的題號是否正確。', Colors.RED)}")
         else:
-            print("  ⚠️ 無效選項，請輸入 1、2、3、4 或 q。")
+            print(f"  {c_text('⚠️ 無效選項，請輸入 1、2、3、4 或 q。', Colors.RED)}")
 
 
 # ================= 模式 5：自訂考題讀寫與管理模組 =================
@@ -489,13 +549,13 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
     while True:
         custom_entries = load_custom_words()
         print(f"\n{LINE_THICK}")
-        print(f"  📝 模式 5：自訂考題專屬字庫（目前共 {len(custom_entries)} 個自訂單字）")
+        print(f"  {c_text(f'📝 模式 5：自訂考題專屬字庫（目前共 {len(custom_entries)} 個自訂單字）', Colors.CYAN, Colors.BOLD)}")
         print(LINE_THIN)
-        print("  1. 開始自訂考題測驗（可自訂本輪題數，預設 10 題）")
-        print("  2. 從大考中心 PDF 快速匯入單字（輸入英文單字，自動抓取音標與釋義）")
-        print("  3. 手動輸入新增考題（適合補充課外單字或片語）")
-        print("  4. 檢視／刪除自訂考題庫")
-        print("  q. 返回主選單")
+        print(format_menu_item("1", "開始自訂考題測驗", "可自訂本輪題數，預設 10 題", keywords=["開始自訂考題測驗", "預設 10 題"]))
+        print(format_menu_item("2", "從大考中心 PDF 快速匯入單字", "輸入英文單字，自動抓取音標與釋義", keywords=["從大考中心 PDF 快速匯入單字"]))
+        print(format_menu_item("3", "手動輸入新增考題", "適合補充課外單字或片語", keywords=["手動輸入新增考題"]))
+        print(format_menu_item("4", "檢視／刪除自訂考題庫", keywords=["檢視／刪除自訂考題庫"]))
+        print(format_menu_item("q", "返回主選單", keywords=["返回主選單"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
         print(LINE_THICK)
 
         choice = input("請選擇操作 (1 / 2 / 3 / 4 / q)：").strip().lower()
@@ -503,10 +563,9 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
         if choice in ("q", "quit"):
             break
 
-        # 1. 開始自訂考題測驗
         if choice == "1" or choice == "":
             if not custom_entries:
-                print("\n  ⚠️ 目前自訂字庫是空的！請先選擇 2 或 3 新增單字。")
+                print(f"\n  {c_text('⚠️ 目前自訂字庫是空的！請先選擇 2 或 3 新增單字。', Colors.RED)}")
                 continue
 
             q_num_str = input(f"請輸入本輪測驗題數（直接按 Enter 預設 10 題，最多 {len(custom_entries)} 題）：").strip()
@@ -515,12 +574,12 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
             pos_choice = input("是否顯示「詞性提示」？(y/n)：").strip().lower()
             enable_pos_hint = (pos_choice == "y")
 
-            hint_choice = input("是否開啟學測「首尾字母＋字數提示」？(y/n)：").strip().lower()
+            hint_choice = input("是否開啟學測「首尾字母＋字數提示（含多義線索）」？(y/n)：").strip().lower()
             enable_letter_hint = (hint_choice == "y")
 
             words, details = build_quiz_data_from_entries(custom_entries, include_pos=enable_pos_hint)
             if not words:
-                print("  ⚠️ 自訂字庫無法解析出有效題目，請檢查中文釋義格式。")
+                print(f"  {c_text('⚠️ 自訂字庫無法解析出有效題目，請檢查中文釋義格式。', Colors.RED)}")
                 continue
 
             run_quiz(
@@ -532,9 +591,8 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
                 use_pos_hint=enable_pos_hint,
                 is_wrong_book_mode=False
             )
-            input("\n按 Enter 鍵返回模式 5 選單...")
+            input(c_text("\n按 Enter 鍵返回模式 5 選單...", Colors.DIM))
 
-        # 2. 從大考中心 PDF 快速匯入
         elif choice == "2":
             cached_level_texts = get_cached_levels(cached_level_texts)
             if cached_level_texts is None:
@@ -543,7 +601,7 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
                 cached_dict_entries = build_dictionary_index(cached_level_texts)
 
             print(f"\n  {LINE_THIN}")
-            print("  📥 輸入要匯入的英文單字，可用逗號或空格分隔（例如：abandon, capacity, fragile）")
+            print(f"  {c_text('📥 輸入要匯入的英文單字，可用逗號或空格分隔（例如：abandon, capacity, fragile）', Colors.CYAN)}")
             raw_input = input("  請輸入單字清單（輸入 q 取消）：").strip()
             if raw_input.lower() in ("q", "quit") or not raw_input:
                 continue
@@ -582,20 +640,23 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
                         })
                         existing_lowers.add(m_item["eng_lower"])
                         added_count += 1
-                        print(f"  ✅ 已匯入：[L{m_item['level']}] {m_item['display']} {m_item['kk']} {m_item['chi']}")
+                        ok_tag = c_text("✅ 已匯入：", Colors.GREEN, Colors.BOLD)
+                        lvl_s = c_text(f"[L{m_item['level']}]", Colors.BLUE)
+                        eng_s = c_text(m_item["display"], Colors.CYAN, Colors.BOLD)
+                        kk_s = c_text(m_item["kk"], Colors.MAGENTA)
+                        print(f"  {ok_tag}{lvl_s} {eng_s} {kk_s} {m_item['chi']}")
 
             if added_count > 0:
                 save_custom_words(custom_entries)
             if already_exists:
-                print(f"  ℹ️ 已存在於自訂字庫（略過）：{', '.join(set(already_exists))}")
+                print(f"  {c_text(f'ℹ️ 已存在於自訂字庫（略過）：{', '.join(set(already_exists))}', Colors.YELLOW)}")
             if not_found:
-                print(f"  ❌ PDF 題庫中找不到以下單字（可改用選項 3 手動新增）：{', '.join(not_found)}")
+                print(f"  {c_text(f'❌ PDF 題庫中找不到以下單字（可改用選項 3 手動新增）：{', '.join(not_found)}', Colors.RED)}")
 
-        # 3. 手動輸入新增考題
         elif choice == "3":
             print(f"\n  {LINE_THIN}")
-            print("  ✏️  手動新增自訂單字（輸入 q 結束新增）")
-            print("  格式說明：依序輸入英文、KK音標（可按 Enter 跳過）、詞性與中文（如 vt. 放棄;遺棄）")
+            print(f"  {c_text('✏️  手動新增自訂單字（輸入 q 結束新增）', Colors.CYAN, Colors.BOLD)}")
+            print(f"  {c_text('格式說明：依序輸入英文、KK音標（可按 Enter 跳過）、詞性與中文（如 vt. 放棄;遺棄）', Colors.DIM)}")
             print(f"  {LINE_THIN}")
             added = 0
             while True:
@@ -607,7 +668,7 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
                     kk = f"[{kk}]"
                 chi = input("  3) 詞性與中文解釋（例如 vt. 放棄;遺棄）：").strip()
                 if not chi:
-                    print("  ⚠️ 中文解釋不可為空，此筆略過。")
+                    print(f"  {c_text('⚠️ 中文解釋不可為空，此筆略過。', Colors.RED)}")
                     continue
 
                 custom_entries.append({
@@ -619,33 +680,35 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
                 })
                 save_custom_words(custom_entries)
                 added += 1
-                print(f"  ✅ 已儲存：{eng} {kk} {chi}")
+                print(f"  {c_text('✅ 已儲存：', Colors.GREEN, Colors.BOLD)}{c_text(eng, Colors.CYAN, Colors.BOLD)} {c_text(kk, Colors.MAGENTA)} {chi}")
 
             if added > 0:
-                print(f"\n  💾 本次共新增 {added} 筆自訂考題！")
+                print(f"\n  {c_text(f'💾 本次共新增 {added} 筆自訂考題！', Colors.GREEN, Colors.BOLD)}")
 
-        # 4. 檢視／刪除自訂考題庫
         elif choice == "4":
             if not custom_entries:
-                print("\n  ⚠️ 目前自訂字庫是空的！")
+                print(f"\n  {c_text('⚠️ 目前自訂字庫是空的！', Colors.RED)}")
                 continue
             print(f"\n  {LINE_THICK}")
-            print(f"  📋 自訂考題庫清單（共 {len(custom_entries)} 筆）")
+            print(f"  {c_text(f'📋 自訂考題庫清單（共 {len(custom_entries)} 筆）', Colors.CYAN, Colors.BOLD)}")
             print(f"  {LINE_THIN}")
             for idx, item in enumerate(custom_entries, 1):
-                lvl_tag = f"[L{item['level']}]" if isinstance(item.get("level"), int) else "[自訂]"
-                kk_str = f" {item['kk']}" if item.get("kk") else ""
-                print(f"  [{idx:02d}] {lvl_tag} {item['display']}{kk_str}  ->  {item['chi']}")
+                raw_lvl = f"[L{item['level']}]" if isinstance(item.get("level"), int) else "[自訂]"
+                lvl_tag = c_text(raw_lvl, Colors.BLUE, Colors.BOLD)
+                idx_s = c_text(f"[{idx:02d}]", Colors.DIM)
+                eng_s = c_text(item["display"], Colors.CYAN, Colors.BOLD)
+                kk_str = f" {c_text(item['kk'], Colors.MAGENTA)}" if item.get("kk") else ""
+                print(f"  {idx_s} {lvl_tag} {eng_s}{kk_str}  ->  {item['chi']}")
             print(f"  {LINE_THIN}")
 
             del_input = input("輸入要刪除的題號（可用逗號分隔如 1,3，輸入 all 清空全部，直接 Enter 返回）：").strip().lower()
             if not del_input or del_input in ("q", "quit"):
                 continue
             if del_input == "all":
-                confirm = input("  ⚠️ 確定要清空所有自訂考題嗎？(y/n)：").strip().lower()
+                confirm = input(f"  {c_text('⚠️ 確定要清空所有自訂考題嗎？(y/n)：', Colors.RED, Colors.BOLD)}").strip().lower()
                 if confirm == "y":
                     save_custom_words([])
-                    print("  🗑️ 已清空自訂考題庫。")
+                    print(f"  {c_text('🗑️ 已清空自訂考題庫。', Colors.YELLOW)}")
                 continue
 
             del_indices = set()
@@ -659,11 +722,11 @@ def run_custom_quiz_mode(cached_level_texts, cached_dict_entries):
             if del_indices:
                 new_entries = [item for i, item in enumerate(custom_entries) if i not in del_indices]
                 save_custom_words(new_entries)
-                print(f"  ✅ 已刪除 {len(del_indices)} 筆自訂考題。")
+                print(f"  {c_text(f'✅ 已刪除 {len(del_indices)} 筆自訂考題。', Colors.GREEN, Colors.BOLD)}")
             else:
-                print("  ⚠️ 未刪除任何題目，請確認題號是否正確。")
+                print(f"  {c_text('⚠️ 未刪除任何題目，請確認題號是否正確。', Colors.RED)}")
         else:
-            print("  ⚠️ 無效選項，請輸入 1、2、3、4 或 q。")
+            print(f"  {c_text('⚠️ 無效選項，請輸入 1、2、3、4 或 q。', Colors.RED)}")
 
     return cached_level_texts, cached_dict_entries
 
@@ -696,7 +759,7 @@ def get_level_selection():
 
         if valid and selected:
             return sorted(selected)
-        print("  ⚠️ 格式錯誤，請輸入 1 到 6 之間的數字、區間（如 3-6）或逗號分隔（如 2,4,6）。")
+        print(f"  {c_text('⚠️ 格式錯誤，請輸入 1 到 6 之間的數字、區間（如 3-6）或逗號分隔（如 2,4,6）。', Colors.RED)}")
 
 
 def strip_pos_prefix(text):
@@ -707,8 +770,30 @@ def strip_pos_prefix(text):
 def make_hint(word):
     """產生學測文意字彙風格的首尾字母與字數提示"""
     if len(word) <= 2:
-        return f"{word[0]} _  (共 {len(word)} 字母)"
-    return f"{word[0]} {'_ ' * (len(word) - 2)}{word[-1]}  (共 {len(word)} 字母)"
+        pattern_s = f"{word[0]} _"
+    else:
+        pattern_s = f"{word[0]} {'_ ' * (len(word) - 2)}{word[-1]}"
+    return f"{c_text(pattern_s, Colors.CYAN, Colors.BOLD)}  {c_text(f'(共 {len(word)} 字母)', Colors.DIM)}"
+
+
+def get_polysemy_hint(target_word, current_prompt, word_details):
+    """
+    取得目標單字在詞典中的完整詞義（多義線索），
+    幫助在鎖定單一單字時，透過其他意思區分同義字。
+    """
+    if target_word not in word_details:
+        return ""
+    full_chi = word_details[target_word].get("chi", "").strip()
+    if not full_chi:
+        return ""
+
+    core_prompt = strip_pos_prefix(current_prompt).strip()
+    cleaned_full = re.sub(r'\(\d+\)', '', full_chi).strip()
+
+    if cleaned_full == core_prompt or full_chi == core_prompt:
+        return ""
+
+    return full_chi
 
 
 def run_quiz(word_list, word_details, scope_label, num_questions=10, use_letter_hint=False, use_pos_hint=True, is_wrong_book_mode=False, wrong_streaks=None):
@@ -722,14 +807,14 @@ def run_quiz(word_list, word_details, scope_label, num_questions=10, use_letter_
     wrong_items_to_save = []
     correct_chis_in_wrong_mode = []
 
-    letter_mode_str = "首尾字母提示：開" if use_letter_hint else "首尾字母提示：關"
-    pos_mode_str = "詞性提示：開" if use_pos_hint else "詞性提示：關"
+    letter_mode_str = c_text("首尾字母＋多義提示：開", Colors.GREEN) if use_letter_hint else c_text("首尾字母提示：關", Colors.DIM)
+    pos_mode_str = c_text("詞性提示：開", Colors.GREEN) if use_pos_hint else c_text("詞性提示：關", Colors.DIM)
 
     print(f"\n{LINE_THICK}")
-    print(f"  ✍️  學測英文單字測驗")
-    print(f"  測驗範圍：{scope_label}（題庫共 {len(word_list)} 題，本次 {count} 題）")
+    print(f"  {c_text('✍️  學測英文單字測驗', Colors.CYAN, Colors.BOLD)}")
+    print(f"  測驗範圍：{c_text(scope_label, Colors.WHITE, Colors.BOLD)}（題庫共 {len(word_list)} 題，本次 {count} 題）")
     print(f"  提示設定：【{pos_mode_str} ｜ {letter_mode_str}】")
-    print(f"  操作說明：作答過程中隨時輸入 q 可中途結束並結算進度")
+    print(f"  {c_text('操作說明：作答過程中隨時輸入 q 可中途結束並結算進度', Colors.DIM)}")
     print(LINE_THICK)
 
     for i, (eng_list, chi) in enumerate(questions, 1):
@@ -738,58 +823,65 @@ def run_quiz(word_list, word_details, scope_label, num_questions=10, use_letter_
         streak_badge = ""
         if is_wrong_book_mode and wrong_streaks is not None:
             cur_s = wrong_streaks.get(chi, 0)
-            streak_badge = f"  [熟練進度：{cur_s}/{REQUIRED_CORRECT_COUNT}]"
+            streak_badge = f"  {c_text(f'[熟練進度：{cur_s}/{REQUIRED_CORRECT_COUNT}]', Colors.MAGENTA)}"
 
-        print(f"\n第 {i:02d} 題：{display_chi}{streak_badge}")
+        q_num_s = c_text(f"第 {i:02d} 題：", Colors.BLUE, Colors.BOLD)
+        q_chi_s = c_text(display_chi, Colors.YELLOW, Colors.BOLD)
+        print(f"\n{q_num_s}{q_chi_s}{streak_badge}")
 
         if use_letter_hint:
             target_word = random.choice(eng_list)
             print(f"字彙提示：{make_hint(target_word)}")
+
+            polysemy_info = get_polysemy_hint(target_word, display_chi, word_details)
+            if polysemy_info:
+                print(f"多義線索：{c_text(polysemy_info, Colors.MAGENTA)}")
+
             ans = input("請輸入英文（或 q 退出）：").strip().lower()
 
             if ans in ("q", "quit"):
-                print("\n⏹️ 已中途結束本輪測驗，正在結算已作答題目...")
+                print(f"\n{c_text('⏹️ 已中途結束本輪測驗，正在結算已作答題目...', Colors.YELLOW, Colors.BOLD)}")
                 aborted = True
                 break
 
             answered_count += 1
             if ans == target_word:
-                print("✅ 答對了！")
-                print(format_word_card(target_word, word_details))
+                print(c_text("✅ 答對了！", Colors.GREEN, Colors.BOLD))
+                print(format_word_card(target_word, word_details, eng_color=Colors.GREEN))
                 others = [w for w in eng_list if w != target_word]
                 if others:
-                    print("   其他同義詞：")
-                    print(format_word_list_block(others, word_details, indent="     "))
+                    print(c_text("   其他同義詞：", Colors.DIM))
+                    print(format_word_list_block(others, word_details, indent="     ", eng_color=Colors.CYAN))
                 score += 1
                 if is_wrong_book_mode:
                     correct_chis_in_wrong_mode.append(chi)
             else:
-                print("❌ 答錯了！正確答案是：")
-                print(format_word_card(target_word, word_details))
+                print(c_text("❌ 答錯了！正確答案是：", Colors.RED, Colors.BOLD))
+                print(format_word_card(target_word, word_details, eng_color=Colors.GREEN))
                 session_wrong_records.append(([target_word], display_chi, ans))
                 wrong_items_to_save.append((eng_list, chi))
         else:
             ans = input("請輸入英文（或 q 退出）：").strip().lower()
 
             if ans in ("q", "quit"):
-                print("\n⏹️ 已中途結束本輪測驗，正在結算已作答題目...")
+                print(f"\n{c_text('⏹️ 已中途結束本輪測驗，正在結算已作答題目...', Colors.YELLOW, Colors.BOLD)}")
                 aborted = True
                 break
 
             answered_count += 1
             if ans in eng_list:
-                print("✅ 答對了！")
-                print(format_word_card(ans, word_details))
+                print(c_text("✅ 答對了！", Colors.GREEN, Colors.BOLD))
+                print(format_word_card(ans, word_details, eng_color=Colors.GREEN))
                 others = [w for w in eng_list if w != ans]
                 if others:
-                    print("   其他同義詞：")
-                    print(format_word_list_block(others, word_details, indent="     "))
+                    print(c_text("   其他同義詞：", Colors.DIM))
+                    print(format_word_list_block(others, word_details, indent="     ", eng_color=Colors.CYAN))
                 score += 1
                 if is_wrong_book_mode:
                     correct_chis_in_wrong_mode.append(chi)
             else:
-                print("❌ 答錯了！可接受的答案有：")
-                print(format_word_list_block(eng_list, word_details))
+                print(c_text("❌ 答錯了！可接受的答案有：", Colors.RED, Colors.BOLD))
+                print(format_word_list_block(eng_list, word_details, eng_color=Colors.GREEN))
                 session_wrong_records.append((eng_list, display_chi, ans))
                 wrong_items_to_save.append((eng_list, chi))
 
@@ -797,38 +889,41 @@ def run_quiz(word_list, word_details, scope_label, num_questions=10, use_letter_
 
     print(f"\n{LINE_THICK}")
     if answered_count == 0:
-        print("  本次尚未作答任何題目，直接返回主選單。")
+        print(f"  {c_text('本次尚未作答任何題目，直接返回主選單。', Colors.DIM)}")
         print(LINE_THICK)
         return
 
-    status_label = "⏹️ 測驗中途結束！" if aborted else "🏁 測驗結束！"
+    status_label = c_text("⏹️ 測驗中途結束！", Colors.YELLOW, Colors.BOLD) if aborted else c_text("🏁 測驗結束！", Colors.CYAN, Colors.BOLD)
     accuracy = round((score / answered_count) * 100)
-    print(f"  {status_label}  本次得分：{score} / {answered_count}（答對率 {accuracy}%）")
+    acc_color = Colors.GREEN if accuracy >= 80 else (Colors.YELLOW if accuracy >= 60 else Colors.RED)
+    score_s = c_text(f"{score} / {answered_count}（答對率 {accuracy}%）", acc_color, Colors.BOLD)
+    print(f"  {status_label}  本次得分：{score_s}")
     print(LINE_THICK)
 
     if wrong_items_to_save:
         add_or_reset_wrong_book(wrong_items_to_save, word_details)
         reset_note = "（答對次數已歸零）" if is_wrong_book_mode else ""
-        print(f"  💾 已將本次答錯的 {len(wrong_items_to_save)} 題寫入 wrong_words.txt！{reset_note}")
+        print(f"  {c_text(f'💾 已將本次答錯的 {len(wrong_items_to_save)} 題寫入 wrong_words.txt！{reset_note}', Colors.YELLOW)}")
 
     if is_wrong_book_mode and correct_chis_in_wrong_mode:
         graduated, progressed = update_wrong_book_progress(correct_chis_in_wrong_mode)
         if progressed:
-            print(f"\n  📈 進度推進（累計答對 1/{REQUIRED_CORRECT_COUNT} 次，再對 1 次即可畢業）：")
+            print(f"\n  {c_text(f'📈 進度推進（累計答對 1/{REQUIRED_CORRECT_COUNT} 次，再對 1 次即可畢業）：', Colors.CYAN, Colors.BOLD)}")
             for c, s in progressed:
-                print(f"     • {c}")
+                print(f"     • {c_text(c, Colors.YELLOW)}")
         if graduated:
-            print(f"\n  🎓 恭喜完全掌握（累計答對 {REQUIRED_CORRECT_COUNT}/{REQUIRED_CORRECT_COUNT} 次），已從錯題本移除：")
+            print(f"\n  {c_text(f'🎓 恭喜完全掌握（累計答對 {REQUIRED_CORRECT_COUNT}/{REQUIRED_CORRECT_COUNT} 次），已從錯題本移除：', Colors.GREEN, Colors.BOLD)}")
             for c in graduated:
-                print(f"     • {c}")
+                print(f"     • {c_text(c, Colors.GREEN)}")
 
     if session_wrong_records:
-        print(f"\n  【本輪錯題快速複習】")
+        print(f"\n  {c_text('【本輪錯題快速複習】', Colors.RED, Colors.BOLD)}")
         print(f"  {LINE_THIN}")
         for idx, (correct_words, c_label, user_ans) in enumerate(session_wrong_records, 1):
-            user_str = user_ans if user_ans else "(未作答)"
-            print(f"  {idx}. 題目：{c_label}   |   你的輸入：{user_str}")
-            print(format_word_list_block(correct_words, word_details, indent="     "))
+            user_str = c_text(user_ans, Colors.RED) if user_ans else c_text("(未作答)", Colors.DIM)
+            c_label_s = c_text(c_label, Colors.YELLOW, Colors.BOLD)
+            print(f"  {idx}. 題目：{c_label_s}   |   你的輸入：{user_str}")
+            print(format_word_list_block(correct_words, word_details, indent="     ", eng_color=Colors.GREEN))
             print()
 
 
@@ -842,20 +937,20 @@ def main():
         custom_count = len(load_custom_words())
 
         print(f"\n{LINE_THICK}")
-        print("  🎓 學測英文單字測驗系統主選單")
+        print(f"  {c_text('🎓 學測英文單字測驗系統主選單', Colors.CYAN, Colors.BOLD)}")
         print(LINE_THIN)
-        print("  1. 一般測驗（從大考中心 PDF 自選 Level 1-6）")
-        print(f"  2. 錯題本測驗（目前累積 {wrong_count} 題錯題，累計答對 {REQUIRED_CORRECT_COUNT} 次移除）")
-        print("  3. 單字／中文查詢字典（查詢單字 Level、KK音標與完整釋義）")
-        print("  4. 錯題本複習單字（完整瀏覽、字卡默背、搜尋與管理錯題）")
-        print(f"  5. 自訂考題（專屬單字庫測驗、從 PDF 匯入與管理，目前 {custom_count} 題）")
-        print("  q. 離開程式")
+        print(format_menu_item("1", "一般測驗", "從大考中心 PDF 自選 Level 1-6", keywords=["一般測驗", "Level 1-6"]))
+        print(format_menu_item("2", "錯題本測驗", f"目前累積 {wrong_count} 題錯題，累計答對 {REQUIRED_CORRECT_COUNT} 次移除", keywords=["錯題本測驗", f"{wrong_count} 題", f"{REQUIRED_CORRECT_COUNT} 次"]))
+        print(format_menu_item("3", "單字／中文查詢字典", "查詢單字 Level、KK音標與完整釋義", keywords=["單字／中文查詢字典", "Level", "KK音標"]))
+        print(format_menu_item("4", "錯題本複習單字", "完整瀏覽、字卡默背、搜尋與管理錯題", keywords=["錯題本複習單字", "字卡默背"]))
+        print(format_menu_item("5", "自訂考題", f"專屬單字庫測驗、從 PDF 匯入與管理，目前 {custom_count} 題", keywords=["自訂考題", "PDF 匯入", f"{custom_count} 題"]))
+        print(format_menu_item("q", "離開程式", keywords=["離開程式"], base_color=Colors.RED, kw_styles=(Colors.RED, Colors.BOLD)))
         print(LINE_THICK)
 
         mode_choice = input("請輸入選項 (1 / 2 / 3 / 4 / 5 / q)：").strip().lower()
 
         if mode_choice == "q":
-            print("\n👋 測驗結束，祝學測英文順利拿滿級分！")
+            print(f"\n{c_text('👋 測驗結束，祝學測英文順利拿滿級分！', Colors.GREEN, Colors.BOLD)}")
             break
 
         # 模式 5：自訂考題
@@ -883,12 +978,12 @@ def main():
         # 模式 2：錯題本測驗
         if mode_choice == "2":
             if wrong_count == 0:
-                print("\n  ⚠️ 目前 wrong_words.txt 裡面還沒有任何錯題喔！請先選擇 1 進行一般測驗。")
+                print(f"\n  {c_text('⚠️ 目前 wrong_words.txt 裡面還沒有任何錯題喔！請先選擇 1 進行一般測驗。', Colors.RED)}")
                 continue
             pos_choice = input("是否顯示「詞性提示」？(y/n)：").strip().lower()
             enable_pos_hint = (pos_choice == "y")
 
-            hint_choice = input("是否開啟學測「首尾字母＋字數提示」？(y/n)：").strip().lower()
+            hint_choice = input("是否開啟學測「首尾字母＋字數提示（含多義線索）」？(y/n)：").strip().lower()
             enable_letter_hint = (hint_choice == "y")
 
             words = [(data["eng_list"], chi) for chi, data in wrong_map.items()]
@@ -908,7 +1003,7 @@ def main():
             pos_choice = input("是否顯示「詞性提示」？(y/n)：").strip().lower()
             enable_pos_hint = (pos_choice == "y")
 
-            hint_choice = input("是否開啟學測「首尾字母＋字數提示」？(y/n)：").strip().lower()
+            hint_choice = input("是否開啟學測「首尾字母＋字數提示（含多義線索）」？(y/n)：").strip().lower()
             enable_letter_hint = (hint_choice == "y")
 
             words, details = parse_selected_levels(cached_level_texts, levels, include_pos=enable_pos_hint)
@@ -916,7 +1011,7 @@ def main():
             scope = ", ".join([f"Level {lvl}" for lvl in levels])
             is_wrong_mode = False
         else:
-            print("  ⚠️ 無效的選項，請輸入 1、2、3、4、5 或 q。")
+            print(f"  {c_text('⚠️ 無效的選項，請輸入 1、2、3、4、5 或 q。', Colors.RED)}")
             continue
 
         run_quiz(
@@ -930,9 +1025,9 @@ def main():
             wrong_streaks=streaks
         )
 
-        next_step = input("\n按 Enter 鍵返回主選單繼續測驗，或輸入 q 離開程式：").strip().lower()
+        next_step = input(c_text("\n按 Enter 鍵返回主選單繼續測驗，或輸入 q 離開程式：", Colors.DIM)).strip().lower()
         if next_step == "q":
-            print("\n👋 測驗結束，祝學測英文順利拿滿級分！")
+            print(f"\n{c_text('👋 測驗結束，祝學測英文順利拿滿級分！', Colors.GREEN, Colors.BOLD)}")
             break
 
 
